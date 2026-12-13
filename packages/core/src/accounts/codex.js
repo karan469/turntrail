@@ -1,13 +1,18 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureDir, pathExists, readJson, writeFileAtomic } from '../fs-utils.js';
+import { ensureDir, pathExists } from '../fs-utils.js';
 import { accountDir, listAccounts, updateAccount } from './store.js';
 import { refreshCodexToken } from './codex-oauth.js';
 import { renewLogin } from './renewals.js';
 import { validateCodexCredentialPayload } from './provider-contracts.js';
 import { assertAgentStopped } from './processes.js';
-import { withUniqueAccountIdentity } from './identity.js';
+import { sameAccountIdentity, withUniqueAccountIdentity } from './identity.js';
+import {
+  assertManagedCredentialIdentity, assertSameCredentialIdentity, backupCredential, bindCredentialIdentity,
+  credentialBytes, credentialChangedError, credentialDirectory, equalBytes, identityMismatchError, replaceCredential,
+  withCredentialTransaction
+} from './credential-safety.js';
 
 export const CODEX_PROVIDER = 'codex';
 
@@ -17,7 +22,7 @@ export const CODEX_PROVIDER = 'codex';
 // re-login, and no risk of one switch interrupting another session's token
 // refresh.
 export function codexHome(accountId, options = {}) {
-  return path.join(accountDir(accountId, options), 'codex-home');
+  return credentialDirectory(path.join(accountDir(accountId, options), 'codex-home'));
 }
 
 export function defaultCodexHome(options = {}) {
@@ -56,22 +61,26 @@ export function codexEnv(accountId, options = {}) {
 }
 
 export async function readCodexAuth(home) {
-  const file = codexAuthPath(home);
-  if (!(await pathExists(file))) return null;
+  return (await readCodexSnapshot(home)).auth;
+}
 
+async function readCodexSnapshot(home) {
+  const file = codexAuthPath(home);
+  const bytes = await credentialBytes(file);
+  if (bytes === null) return { bytes, auth: null };
   let raw;
   try {
-    raw = await readJson(file);
-  } catch (error) {
-    throw new Error(`Could not parse ${file}: ${error.message}`);
+    raw = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw new Error('Could not parse the Codex credential JSON. The original file was left unchanged.');
   }
   validateCodexCredentialPayload(raw);
-  return { path: file, ...codexCredentialAuth(raw) };
+  return { bytes, raw, auth: { path: file, ...codexCredentialAuth(raw) } };
 }
 
 function codexCredentialAuth(raw) {
   const tokens = raw.tokens || {};
-  return {
+  const auth = {
     apiKey: raw.OPENAI_API_KEY || raw.openai_api_key,
     accessToken: tokens.access_token || tokens.accessToken,
     refreshToken: tokens.refresh_token || tokens.refreshToken,
@@ -80,28 +89,42 @@ function codexCredentialAuth(raw) {
     lastRefresh: raw.last_refresh || raw.lastRefresh,
     claims: decodeJwtClaims(tokens.id_token || tokens.idToken)
   };
+  if (!auth.apiKey) {
+    const accessClaims = decodeJwtClaims(auth.accessToken);
+    const ids = [auth.accountId, auth.claims?.accountId, accessClaims?.accountId].filter(Boolean);
+    if (new Set(ids).size > 1) throw identityMismatchError();
+    if (auth.claims?.sub && accessClaims?.sub && auth.claims.sub !== accessClaims.sub) throw identityMismatchError();
+  }
+  return auth;
 }
 
 export async function isSignedIn(accountId, options = {}) {
   const auth = await readCodexAuth(codexHome(accountId, options));
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, auth, options);
   return Boolean(auth?.accessToken || auth?.apiKey);
 }
 
 // Copy an existing login into an account home. Used for "I already ran
 // `codex login`, adopt that" rather than making the user sign in again.
 export async function importCodexAuth(accountId, sourceHome, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => importCodexAuthUnlocked(accountId, sourceHome, options), options);
+}
+
+async function importCodexAuthUnlocked(accountId, sourceHome, options) {
   const source = codexAuthPath(sourceHome);
   if (!(await pathExists(source))) {
     throw new Error(`No Codex login found at ${source}. Run \`codex login\` first, or pick another directory.`);
   }
-  const sourceAuth = await readCodexAuth(sourceHome);
+  const snapshot = await readCodexSnapshot(sourceHome);
+  const sourceAuth = snapshot.auth;
   if (!sourceAuth?.accessToken && !sourceAuth?.apiKey) {
     throw new Error(`The Codex credential at ${source} has no usable login.`);
   }
   return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, sourceAuth, async () => {
+    await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, sourceAuth, options);
     const target = codexHome(accountId, options);
     await ensureDir(target);
-    await copyCredential(source, codexAuthPath(target));
+    await replaceCredential(codexAuthPath(target), snapshot.bytes, options);
     return recordCodexAccountIdentity(accountId, options);
   }, options);
 }
@@ -136,6 +159,7 @@ export async function isActiveCodexAccount(accountId, options = {}) {
   const live = await readCodexAuth(defaultCodexHome(options));
   if (!live?.refreshToken && !live?.accessToken && !live?.apiKey) return false;
   const auth = await readCodexAuth(codexHome(accountId, options));
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, auth, options);
   return sameCodexIdentity(live, auth);
 }
 
@@ -144,55 +168,35 @@ export async function isActiveCodexAccount(accountId, options = {}) {
 // rotations Codex has already completed, so a later switch does not reinstall
 // an older refresh token.
 export async function syncActiveCodexAccount(accountId, options = {}) {
-  if (!(await isActiveCodexAccount(accountId, options))) return false;
-
-  const source = codexAuthPath(defaultCodexHome(options));
-  const contents = await fs.readFile(source, 'utf8');
-  let credential;
-  try {
-    credential = JSON.parse(contents);
-  } catch (error) {
-    throw new Error(`Could not parse ${source}: ${error.message}`);
-  }
-  validateCodexCredentialPayload(credential);
-  const tokens = credential.tokens || {};
-  const exact = {
-    apiKey: credential.OPENAI_API_KEY || credential.openai_api_key,
-    accessToken: tokens.access_token || tokens.accessToken,
-    refreshToken: tokens.refresh_token || tokens.refreshToken,
-    accountId: tokens.account_id || tokens.accountId,
-    claims: decodeJwtClaims(tokens.id_token || tokens.idToken)
-  };
-  const managed = await readCodexAuth(codexHome(accountId, options));
-  if (!sameCodexIdentity(exact, managed)) return false;
-  await writeFileAtomic(codexAuthPath(codexHome(accountId, options)), contents, { mode: 0o600 });
-  return true;
+  return withCredentialTransaction(CODEX_PROVIDER, async () => {
+    const live = await readCodexSnapshot(defaultCodexHome(options));
+    const managed = await readCodexSnapshot(codexHome(accountId, options));
+    await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, managed.auth, options);
+    if (!sameCodexIdentity(live.auth, managed.auth)) return false;
+    await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, live.auth, options);
+    await replaceCredential(codexAuthPath(codexHome(accountId, options)), live.bytes, options, managed.bytes);
+    await bindCredentialIdentity(accountId, CODEX_PROVIDER, live.auth, options);
+    return true;
+  }, options);
 }
 
 // Access and refresh tokens both rotate. Prefer identifiers that survive those
 // rotations, and use token equality only for older credentials that carry no
 // stable identity fields.
 function sameCodexIdentity(left, right) {
-  if (!left || !right) return false;
-  if (left.accountId && right.accountId) return left.accountId === right.accountId;
-  if (left.claims?.sub && right.claims?.sub) return left.claims.sub === right.claims.sub;
-  if (left.refreshToken && right.refreshToken) return left.refreshToken === right.refreshToken;
-  if (left.apiKey && right.apiKey) return left.apiKey === right.apiKey;
-  return Boolean(left.accessToken && right.accessToken && left.accessToken === right.accessToken);
+  return sameAccountIdentity(CODEX_PROVIDER, left, right);
 }
 
 // Merge refreshed tokens back into an account's stored auth.json, preserving the
 // on-disk shape Codex expects and everything we are not replacing.
 export async function writeCodexTokens(home, tokens, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => writeCodexTokensUnlocked(home, tokens, options), options);
+}
+
+async function writeCodexTokensUnlocked(home, tokens, options) {
   const file = codexAuthPath(home);
-  let current = {};
-  if (await pathExists(file)) {
-    try {
-      current = await readJson(file);
-    } catch {
-      current = {};
-    }
-  }
+  const snapshot = options.credentialSnapshot || await readCodexSnapshot(home);
+  const current = snapshot.raw || {};
   const merged = {
     ...current,
     tokens: {
@@ -204,14 +208,17 @@ export async function writeCodexTokens(home, tokens, options = {}) {
     last_refresh: new Date().toISOString()
   };
   validateCodexCredentialPayload(merged);
-  await fs.writeFile(file, `${JSON.stringify(merged, null, 2)}
-`, { encoding: 'utf8', mode: 0o600 });
-  try {
-    await fs.chmod(file, 0o600);
-  } catch {
-    // POSIX modes are a no-op on Windows.
-  }
-  return readCodexAuth(home);
+  const incoming = codexCredentialAuth(merged);
+  assertSameCredentialIdentity(CODEX_PROVIDER, snapshot.auth, incoming);
+  if (options.managedAccountId) await assertManagedCredentialIdentity(options.managedAccountId, CODEX_PROVIDER, incoming, options);
+  const contents = Buffer.from(`${JSON.stringify(merged, null, 2)}\n`);
+  // Preserve a successful rotation even if a native client changes the login
+  // during the request and the compare-before-write refuses to install it.
+  await backupCredential(file, options, contents);
+  await replaceCredential(file, contents, options, snapshot.bytes);
+  const installed = await readCodexAuth(home);
+  assertSameCredentialIdentity(CODEX_PROVIDER, incoming, installed);
+  return installed;
 }
 
 // A usable access token for an account, renewed if it has expired.
@@ -222,8 +229,13 @@ export async function writeCodexTokens(home, tokens, options = {}) {
 // refreshed here, because the two refreshing the same rotating token would
 // revoke it. That account stays fresh through normal Codex use instead.
 export async function ensureCodexAccessToken(accountId, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => ensureCodexAccessTokenUnlocked(accountId, options), options);
+}
+
+async function ensureCodexAccessTokenUnlocked(accountId, options) {
   const home = codexHome(accountId, options);
   const auth = await readCodexAuth(home);
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, auth, options);
   if (!auth?.accessToken) return auth;
 
   const expiresAt = codexAccessTokenExpiry(auth.accessToken);
@@ -242,18 +254,30 @@ export async function ensureCodexAccessToken(accountId, options = {}) {
   // Refreshing the live account would race Codex for its rotating token.
   if (!options.allowActiveRefresh && (await isActiveCodexAccount(accountId, options))) return auth;
 
-  return renewLogin(accountId, {
+  const renewed = await renewLogin(accountId, {
     provider: CODEX_PROVIDER,
     seen: auth,
     read: () => readCodexAuth(home),
     renew: async (current, renewalOptions) => {
+      const snapshot = await readCodexSnapshot(home);
+      await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, snapshot.auth, options);
+      if (snapshot.auth?.refreshToken !== current.refreshToken) throw credentialChangedError();
+      // A write-back guard does not serialize refresh grants. A native client
+      // can still spend this token before our rotated login reaches its file.
+      await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: false });
+      if (!equalBytes(await credentialBytes(codexAuthPath(home)), snapshot.bytes)) throw credentialChangedError();
+      await backupCredential(codexAuthPath(home), options, snapshot.bytes);
       const tokens = await refreshCodexToken(current.refreshToken, renewalOptions);
-      const updated = await writeCodexTokens(home, tokens, options);
+      const updated = await writeCodexTokens(home, tokens, { ...options, credentialSnapshot: snapshot, managedAccountId: accountId });
       const lastRefreshedAt = new Date().toISOString();
-      await updateAccount(accountId, identityPatch(updated, { lastRefreshedAt })).catch(() => {});
+      await bindCredentialIdentity(accountId, CODEX_PROVIDER, updated, options);
+      await updateAccount(accountId, identityPatch(updated, { lastRefreshedAt }), options);
       return updated;
     }
   }, options);
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, renewed, options);
+  assertSameCredentialIdentity(CODEX_PROVIDER, auth, renewed);
+  return renewed;
 }
 
 // Point the *official* Codex CLI and VS Code extension at this account by
@@ -262,18 +286,25 @@ export async function ensureCodexAccessToken(accountId, options = {}) {
 // the default directory, so making an account "default" is the only way to
 // reach it. The previous credential is kept beside it so the swap is reversible.
 export async function activateCodexAccount(accountId, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => activateCodexAccountUnlocked(accountId, options), options);
+}
+
+async function activateCodexAccountUnlocked(accountId, options) {
   if (!(await pathExists(codexAuthPath(codexHome(accountId, options))))) {
     throw new Error(`Account "${accountId}" is not signed in yet.`);
   }
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, await readCodexAuth(codexHome(accountId, options)), options);
 
   const target = defaultCodexHome(options);
   await ensureDir(target);
   const targetAuth = codexAuthPath(target);
 
   const accounts = await listAccounts({ ...options, provider: CODEX_PROVIDER });
+  const liveSnapshot = await readCodexSnapshot(target);
   const outgoing = await activeCodexAccountId(accounts, options);
   const alreadyActive = outgoing === accountId;
   await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: true });
+  if (!equalBytes(await credentialBytes(targetAuth), liveSnapshot.bytes)) throw credentialChangedError();
 
   // Capture whatever the live Codex has been refreshing back into its own
   // account's snapshot before we overwrite it. Without this, every token Codex
@@ -282,7 +313,11 @@ export async function activateCodexAccount(accountId, options = {}) {
   // failure that made a just-switched account come up expired.
   if (await pathExists(targetAuth)) {
     if (outgoing && outgoing !== accountId) {
-      await copyCredential(targetAuth, codexAuthPath(codexHome(outgoing, options)));
+      await assertManagedCredentialIdentity(outgoing, CODEX_PROVIDER, liveSnapshot.auth, options);
+      const saved = await readCodexSnapshot(codexHome(outgoing, options));
+      await assertManagedCredentialIdentity(outgoing, CODEX_PROVIDER, saved.auth, options);
+      if (!sameCodexIdentity(liveSnapshot.auth, saved.auth)) throw identityMismatchError();
+      await replaceCredential(codexAuthPath(codexHome(outgoing, options)), liveSnapshot.bytes, options, saved.bytes);
     }
   }
 
@@ -292,6 +327,7 @@ export async function activateCodexAccount(accountId, options = {}) {
   // saved login has lapsed past recovery - report it rather than silently
   // installing a dead credential.
   let incoming = await readCodexAuth(codexHome(accountId, options));
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
   const incomingExpiry = codexAccessTokenExpiry(incoming?.accessToken);
   const canVerifyOauth = Boolean(
     incoming?.accessToken && incoming?.refreshToken && Number.isFinite(incomingExpiry)
@@ -312,38 +348,40 @@ export async function activateCodexAccount(accountId, options = {}) {
     throw new Error(`Account "${accountId}" has expired and cannot be renewed. Sign in again.`);
   }
 
-  let backup;
-  if (await pathExists(targetAuth)) {
-    backup = path.join(target, 'auth.turntrail-backup.json');
-    await fs.copyFile(targetAuth, backup);
-  }
-
   await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: true });
-  await copyCredential(codexAuthPath(codexHome(accountId, options)), targetAuth);
+  if (!equalBytes(await credentialBytes(targetAuth), liveSnapshot.bytes)) throw credentialChangedError();
+  const incomingSnapshot = await readCodexSnapshot(codexHome(accountId, options));
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incomingSnapshot.auth, options);
+  assertSameCredentialIdentity(CODEX_PROVIDER, incoming, incomingSnapshot.auth);
+  let backup;
+  if (liveSnapshot.bytes !== null) {
+    backup = path.join(target, 'auth.turntrail-backup.json');
+    await replaceCredential(backup, liveSnapshot.bytes, options);
+  }
+  await replaceCredential(targetAuth, incomingSnapshot.bytes, options, liveSnapshot.bytes);
+  await bindCredentialIdentity(accountId, CODEX_PROVIDER, incomingSnapshot.auth, options);
   await updateAccount(accountId, { lastUsedAt: new Date().toISOString() }, options);
   return { target: targetAuth, backup, alreadyActive };
 }
 
 export async function purgeActiveCodexAccount(accountId, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => purgeActiveCodexAccountUnlocked(accountId, options), options);
+}
+
+async function purgeActiveCodexAccountUnlocked(accountId, options) {
+  const file = codexAuthPath(defaultCodexHome(options));
+  const snapshot = await readCodexSnapshot(defaultCodexHome(options));
   if (!(await isActiveCodexAccount(accountId, options))) return false;
   await assertAgentStopped(CODEX_PROVIDER, options);
-  await fs.rm(codexAuthPath(defaultCodexHome(options)), { force: true });
+  await backupCredential(file, options, snapshot.bytes);
+  if (!equalBytes(await credentialBytes(file), snapshot.bytes)) throw credentialChangedError();
+  await fs.rm(file, { force: true });
   return true;
 }
 
 // auth.json is a live credential. Write it 0600 so activating an account does
 // not quietly widen its permissions; on Windows the mode is ignored, which is
 // why this is best-effort rather than load-bearing.
-async function copyCredential(source, target) {
-  const contents = await fs.readFile(source, 'utf8');
-  await fs.writeFile(target, contents, { encoding: 'utf8', mode: 0o600 });
-  try {
-    await fs.chmod(target, 0o600);
-  } catch {
-    // Windows and some network filesystems do not support POSIX modes.
-  }
-}
-
 // Adopt a login copied from another machine.
 //
 // The official docs list this as the way to authenticate a host that cannot run
@@ -379,11 +417,17 @@ export function parseCodexAuthText(text) {
 }
 
 export async function importCodexAuthText(accountId, text, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => importCodexAuthTextUnlocked(accountId, text, options), options);
+}
+
+async function importCodexAuthTextUnlocked(accountId, text, options) {
   const value = parseCodexAuthText(text);
   validateCodexCredentialPayload(value);
-  return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, codexCredentialAuth(value), async () => {
+  const incoming = codexCredentialAuth(value);
+  return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, incoming, async () => {
+    await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
     const home = await ensureCodexHome(accountId, options);
-    await writeFileAtomic(codexAuthPath(home), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    await replaceCredential(codexAuthPath(home), `${JSON.stringify(value, null, 2)}\n`, options);
     return recordCodexAccountIdentity(accountId, options);
   }, options);
 }
@@ -392,6 +436,10 @@ export async function importCodexAuthText(accountId, text, options = {}) {
 // subscription without asking. Returns null when no credential was written,
 // which is how a cancelled or failed login is detected.
 export async function refreshCodexAccountIdentity(accountId, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => refreshCodexAccountIdentityUnlocked(accountId, options), options);
+}
+
+async function refreshCodexAccountIdentityUnlocked(accountId, options) {
   const auth = await readCodexAuth(codexHome(accountId, options));
   if (!auth?.accessToken && !auth?.apiKey) return null;
   return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, auth,
@@ -401,6 +449,7 @@ export async function refreshCodexAccountIdentity(accountId, options = {}) {
 async function recordCodexAccountIdentity(accountId, options) {
   const auth = await readCodexAuth(codexHome(accountId, options));
   if (!auth?.accessToken && !auth?.apiKey) return null;
+  await bindCredentialIdentity(accountId, CODEX_PROVIDER, auth, options);
   const signedInAt = new Date().toISOString();
   await updateAccount(
     accountId,
@@ -431,7 +480,14 @@ export async function activeCodexAccountId(accounts, options = {}) {
   if (!current) return undefined;
 
   for (const account of accounts) {
-    const auth = await readCodexAuth(codexHome(account.id, options));
+    let auth;
+    try {
+      auth = await readCodexAuth(codexHome(account.id, options));
+      await assertManagedCredentialIdentity(account.id, CODEX_PROVIDER, auth, options);
+    } catch (error) {
+      if (error.code === 'ACCOUNT_IDENTITY_MISMATCH') continue;
+      throw error;
+    }
     if (sameCodexIdentity(current, auth)) return account.id;
   }
   return undefined;
@@ -439,18 +495,29 @@ export async function activeCodexAccountId(accounts, options = {}) {
 
 // Put back whatever `activateCodexAccount` displaced.
 export async function restoreCodexBackup(options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => restoreCodexBackupUnlocked(options), options);
+}
+
+async function restoreCodexBackupUnlocked(options) {
   const target = defaultCodexHome(options);
   const canonical = path.join(target, 'auth.turntrail-backup.json');
   const legacy = path.join(target, 'auth.context-bridge-backup.json');
   const backup = (await pathExists(canonical)) ? canonical : (await pathExists(legacy)) ? legacy : undefined;
   if (!backup) throw new Error('No Turntrail backup to restore.');
+  const saved = await readCodexSnapshot(path.dirname(backup));
+  const bytes = await credentialBytes(backup);
+  let raw;
+  try { raw = JSON.parse(bytes.toString('utf8')); } catch { throw new Error('The Codex backup is not valid JSON. Nothing was restored.'); }
+  validateCodexCredentialPayload(raw);
+  codexCredentialAuth(raw);
   await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: true });
-  await copyCredential(backup, codexAuthPath(target));
+  await replaceCredential(codexAuthPath(target), bytes, options, saved.bytes);
   return { restored: codexAuthPath(target) };
 }
 
 // The id_token is a JWT. We read its payload purely to label the account in the
-// UI - never to make a trust decision - so it is decoded, not verified.
+// UI and local consistency checks, not proof of server authorization. Decoding
+// this payload does not verify its signature or establish that a login is valid.
 export function decodeJwtClaims(token) {
   const part = String(token || '').split('.')[1];
   if (!part) return undefined;

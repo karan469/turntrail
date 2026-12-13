@@ -1,6 +1,7 @@
 const DEFAULT_USAGE_STALE_MS = 6 * 60 * 60 * 1000;
 
 const HEALTH = Object.freeze({
+  mismatch: { id: 'identity-mismatch', label: 'Credential mismatch', tone: 'crit', selectionRank: 0 },
   healthy: { id: 'healthy', label: 'Healthy', tone: 'ok', selectionRank: 3 },
   low: { id: 'low-quota', label: 'Low quota', tone: 'warn', selectionRank: 3 },
   unknown: { id: 'quota-unknown', label: 'Quota unknown', tone: 'neutral', selectionRank: 2 },
@@ -13,6 +14,7 @@ const HEALTH = Object.freeze({
 });
 
 function classifyAccountHealth(row, options = {}) {
+  if (row?.identityMismatch) return HEALTH.mismatch;
   if (row?.requiresRevalidation) return HEALTH.repair;
   if (row?.requiresSignIn || !row?.signedIn) return HEALTH.signin;
   if (row?.usageAccessFailure) return HEALTH.subscription;

@@ -434,6 +434,16 @@ turntrail account maintain --json          # maintain all providers; suitable fo
 
 ### Switching
 
+Credential operations are serialized across Turntrail windows. Each account retains its provider
+identity; a conflicting or unverifiable login is blocked as **Credential mismatch**, without
+refreshing it or displaying another account's usage. Keep that account and its backups for recovery
+rather than removing it. A login changed by another process during a switch aborts the switch.
+
+Previous and incoming credential generations are archived locally under the accounts storage root's
+`credential-backups/`, separately from workspace ledgers. They are sensitive plaintext login files:
+never upload or commit them. Account removal does not erase these recovery archives. A backup
+preserves bytes, not server authorization: a revoked or already-rotated token may no longer work.
+
 Click **Use this** and the official CLI and extension for that agent start using the account — they
 read one credential path each, so switching rewrites it and the change is machine-wide. For Claude
 that means two files: the credential, plus the `oauthAccount` key inside `~/.claude.json`, because
@@ -463,6 +473,9 @@ Before installing a Codex OAuth account, Turntrail renews its saved refresh toke
 access-token JWT still claims to be unexpired. This verifies the login with OpenAI and catches
 server-side revocation before the live `auth.json` is replaced. A rejected or
 unreachable verification leaves the current Codex login unchanged and does not report success.
+Token rotation requires all clients of that provider to be stopped, including guarded builds:
+their write-back guard does not serialize refresh requests with Turntrail. An idle account's due
+renewal is deferred while provider clients are running; this can also block a verified OAuth switch.
 
 The queued request expires after 15 minutes and contains only an account id, bounded process
 metadata, and the editor path needed for relaunch — never credentials. If the provider restarts

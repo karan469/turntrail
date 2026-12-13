@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLock, writeJson } from '../fs-utils.js';
 import { accountsRoot, listAccounts, readRegistry, registryPath, writeRegistry } from './store.js';
+import { assertManagedCredentialIdentity, withCredentialTransaction } from './credential-safety.js';
 
 function nonempty(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -85,8 +86,10 @@ export async function withUniqueAccountIdentity(id, provider, auth, save, option
 // Different OAuth sessions need a user decision, never an automatic token merge.
 export async function consolidateDuplicateAccount(keepId, duplicateId, options = {}) {
   if (keepId === duplicateId) throw new Error('Choose two different accounts to consolidate.');
+  const selected = (await listAccounts(options)).find(account => account.id === keepId);
+  if (!selected) throw new Error('Both accounts must exist and use the same provider.');
   return withFileLock(path.join(accountsRoot(options), 'account-maintenance'), () =>
-    withFileLock(path.join(accountsRoot(options), 'account-sign-in'), () =>
+    withCredentialTransaction(selected.provider, () => withFileLock(path.join(accountsRoot(options), 'account-sign-in'), () =>
       withFileLock(registryPath(options), async () => {
         const registry = await readRegistry(options);
         const keep = registry.accounts.find((a) => a.id === keepId);
@@ -96,6 +99,9 @@ export async function consolidateDuplicateAccount(keepId, duplicateId, options =
         }
         const left = await readAccountAuth(keep, options);
         const right = await readAccountAuth(duplicate, options);
+        // Do not merge away evidence of an older wrong-account overwrite.
+        await assertManagedCredentialIdentity(keepId, keep.provider, left, options);
+        await assertManagedCredentialIdentity(duplicateId, duplicate.provider, right, options);
         if (!sameAccountIdentity(keep.provider, left, right)) {
           throw new Error('These accounts do not have the same confirmed provider identity.');
         }
@@ -109,5 +115,5 @@ export async function consolidateDuplicateAccount(keepId, duplicateId, options =
         registry.accounts = registry.accounts.filter((a) => a.id !== duplicateId);
         await writeRegistry(registry, options);
         return { keptId: keepId, removedId: duplicateId, backup, credentialsPreserved: true };
-      }, options), options), options);
+      }, options), options), options), options);
 }

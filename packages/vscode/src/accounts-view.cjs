@@ -170,7 +170,12 @@ class AccountsStore {
       // that could not possibly be switched to.
       const check = provider.id === 'claude' ? isClaudeSignedIn : isSignedIn;
       const signedIn = new Map(
-        await Promise.all(accounts.map(async (item) => [item.id, await check(item.id).catch(() => false)]))
+        await Promise.all(accounts.map(async (item) => [item.id, await check(item.id).catch((error) => {
+          if (error.code === 'ACCOUNT_IDENTITY_MISMATCH') this.usage.set(item.id, {
+            accountId: item.id, identityMismatch: true, error: error.message, windows: []
+          });
+          return false;
+        })]))
       );
 
       const rows = accounts.map((account) => this.row(account, provider, signedIn, resumesAt));
@@ -206,7 +211,8 @@ class AccountsStore {
     const usage = this.usage.get(account.id);
     const requiresSignIn = usage?.requiresSignIn === true;
     const requiresRevalidation = usage?.requiresRevalidation === true;
-    const hasAuthenticationIssue = requiresSignIn || requiresRevalidation;
+    const identityMismatch = usage?.identityMismatch === true;
+    const hasAuthenticationIssue = requiresSignIn || requiresRevalidation || identityMismatch;
     const usageAccessFailure = usage?.usageAccessFailure;
     const hasUsageAccessIssue = Boolean(usageAccessFailure);
     const windows = hasAuthenticationIssue || hasUsageAccessIssue ? [] : (usage?.windows || []);
@@ -219,13 +225,14 @@ class AccountsStore {
       id: account.id,
       provider: provider.id,
       label: account.label,
-      plan: effectivePlan(account, usage),
-      email: usage?.email || account.email,
-      active: account.id === this.activeIds[provider.id],
+      plan: effectivePlan(account, identityMismatch ? undefined : usage),
+      email: identityMismatch ? account.email : usage?.email || account.email,
+      active: !identityMismatch && account.id === this.activeIds[provider.id],
       needsActivation,
       signedIn: signedIn.get(account.id) === true && !hasAuthenticationIssue,
       requiresSignIn,
       requiresRevalidation,
+      identityMismatch,
       authenticationFailure: usage?.authenticationFailure,
       authenticationFailureLabel: authenticationFailureLabel(usage?.authenticationFailure, usage?.authenticationReason),
       usageAccessFailure,
@@ -879,7 +886,8 @@ function renderRow(row) {
   const health = row.health || { label: 'Quota unknown', tone: 'neutral' };
 
   let status;
-  if (row.needsActivation) status = 'New sign-in ready';
+  if (row.identityMismatch) status = esc(row.error || 'Saved login belongs to another account; recover the original credential from a backup.');
+  else if (row.needsActivation) status = 'New sign-in ready';
   else if (row.authenticationFailureLabel) status = esc(row.authenticationFailureLabel);
   else if (row.usageAccessFailure === 'USAGE_PERMISSION_DENIED') {
     status = 'Claude denied access to subscription usage (USAGE_PERMISSION_DENIED)';
@@ -952,7 +960,7 @@ function renderRow(row) {
     '<div class="actions">' +
       // A rejected access token may only need renewing; a refused refresh
       // token needs a new sign-in.
-      (row.requiresRevalidation && !row.requiresSignIn
+      (row.identityMismatch ? '' : row.requiresRevalidation && !row.requiresSignIn
         ? act('repair', 'Repair login', 'primary')
         : authenticationFailure
         ? act('signin', 'Sign in again', 'primary')
@@ -961,7 +969,7 @@ function renderRow(row) {
             : row.needsActivation
             ? act('switch', 'Update ' + (row.provider === 'claude' ? 'Claude' : 'Codex') + ' login', 'primary')
             : (row.active || !row.signedIn ? '' : act('switch', 'Use this', 'primary')))) +
-      (authenticationFailure || row.signedIn ? '' : act('signin', 'Sign in', 'primary')) +
+      (row.identityMismatch || authenticationFailure || row.signedIn ? '' : act('signin', 'Sign in', 'primary')) +
       (row.signedIn ? act('terminal', 'Terminal') : '') +
       (row.signedIn ? act('raw', 'Raw Response') : '') +
       '<button data-ask="' + id + '">Remove</button>' +

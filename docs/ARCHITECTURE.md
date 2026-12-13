@@ -461,6 +461,28 @@ Invariants for both:
 - failed or cancelled new-account attempts remove their provisional registry row and managed directory
 - switching backs up what it replaces, and is undoable
 - validation happens before any write, so a rejected paste cannot damage a working login
+- a provider-wide, reentrant file lock serializes Turntrail switches, imports, renewals, restores,
+  synchronization, and removal across processes; nested calls retain their transaction
+- credential copies use immutable, validated bytes, never a second read of a previously checked path
+- registered provider/user identity is pinned separately from quota metadata; conflicting known
+  identity or missing identity needed to verify an existing account blocks use and renewal
+- outgoing live bytes are checked again after process inspection and before installation;
+  managed destinations are checked against the snapshot they replace
+- content-addressed credential backups retain old and new generations before replacement, including
+  a successful rotation that cannot be installed because a native client changed the destination
+- Claude config is validated before paired credential/profile writes; a failed profile write attempts
+  credential rollback only if no native client has replaced that credential in the meantime
+- native clients do not participate in Turntrail's lock. Before spending a refresh token, Turntrail
+  requires provider clients to be stopped, even if their builds have a write-back guard
+
+`credential-backups/<source-path-sha256>/source.json` identifies the local source path;
+`<content-sha256>.json` holds each generation. These private files are written `0600` (best-effort),
+outside workspace ledgers, are not automatically pruned, and survive account purge. Recovery still
+depends on provider acceptance; archives cannot reverse revocation or refresh-token invalidation.
+Compare-before-write checks narrow external-client races but are not an operating-system atomic
+compare-and-swap. Claude's two files cannot be committed atomically as a pair; archived generations
+are retained for recovery after interruption. Users must not run a second account switch or native
+sign-in concurrently.
 
 The Claude browser callback binds and advertises `127.0.0.1`, accepts only `GET /callback`, requires
 the exact PKCE state, and closes on success, rejection, cancellation, or a five-minute timeout. The
@@ -485,6 +507,8 @@ why the notification after a switch offers **Reload Window**.
 One cache path and one staleness policy for both providers, so they cannot drift apart:
 
 - readings are cached five minutes per account; `force` overrides, `offline` never touches the network
+- usage caches are bound to credential identity; unbound legacy successful readings are fetched again,
+  and identity mismatches suppress usage, resets, recommendations, and switch/launch actions
 - manual refresh cancellation propagates to the in-flight provider request
 - a cached reading with **zero windows** never satisfies a read — that is a parse miss, not a fact,
   and would otherwise survive the upgrade that fixed it

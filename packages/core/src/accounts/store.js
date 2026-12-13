@@ -122,6 +122,19 @@ export async function removeAccount(id, options = {}) {
   validatePathSegment(id, 'Account id');
   const before = (await readRegistry(options)).accounts.find((item) => item.id === id);
   if (!before) throw new Error(`No account with id "${id}".`);
+  const { withCredentialTransaction } = await import('./credential-safety.js');
+  return withCredentialTransaction(before.provider, () => removeAccountUnlocked(id, before, options), options);
+}
+
+async function removeAccountUnlocked(id, before, options) {
+  if (options.purge) {
+    const { backupCredential } = await import('./credential-safety.js');
+    const dir = accountDir(id, options);
+    const files = before.provider === 'codex' ? ['codex-home/auth.json'] :
+      before.provider === 'claude' ? ['claude-home/.credentials.json', 'claude-home/.claude.json'] : [];
+    for (const file of files) await backupCredential(path.join(dir, file), options);
+    await backupCredential(registryPath(options), options);
+  }
   const livePurged = options.purge && options.purgeLive !== false
     ? await purgeActiveProviderLogin(before, options)
     : false;

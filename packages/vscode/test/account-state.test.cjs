@@ -52,6 +52,37 @@ test('account health distinguishes authentication, quota, and stale evidence', (
   assert.equal(classifyAccountHealth({ signedIn: true, remaining: 70, fetchedAt: fresh }, { now }).id, 'healthy');
   assert.equal(classifyAccountHealth({ signedIn: true, remaining: 70, fetchedAt: '2026-09-07T04:00:00.000Z' }, { now }).id, 'usage-stale');
   assert.equal(classifyAccountHealth({ signedIn: true }, { now }).id, 'quota-unknown');
+  assert.equal(classifyAccountHealth({ identityMismatch: true, signedIn: false }, { now }).id, 'identity-mismatch');
+});
+
+test('an identity mismatch hides another account usage and preserves the registered identity', async () => {
+  const account = { id: 'original', provider: 'codex', label: 'Original', email: 'original@example.com', plan: 'plus' };
+  const mismatch = Object.assign(new Error('Saved login belongs to another account.'), { code: 'ACCOUNT_IDENTITY_MISMATCH' });
+  const store = new AccountsStore(async () => ({
+    listAccounts: async ({ provider } = {}) => provider === 'codex' ? [account] : [],
+    activeCodexAccountId: async () => account.id,
+    activeClaudeAccountId: async () => undefined,
+    isSignedIn: async () => { throw mismatch; },
+    isClaudeSignedIn: async () => false,
+    resumesAt: () => undefined
+  }));
+  store.usage.set(account.id, {
+    email: 'different@example.com', plan: 'free', remainingPercent: 99,
+    windows: [{ remainingPercent: 99 }], resetCredits: { availableCount: 1 }
+  });
+  const model = await store.viewModel();
+  const row = model.sections.find(section => section.id === 'codex').rows[0];
+  assert.equal(row.identityMismatch, true);
+  assert.equal(row.email, account.email);
+  assert.equal(row.plan, 'Plus');
+  assert.equal(row.active, false);
+  assert.equal(row.signedIn, false);
+  assert.equal(row.recommended, false);
+  assert.equal(row.requiresSignIn, false, 'a mismatch is not proof of expired authentication');
+  assert.equal(row.remaining, undefined);
+  assert.equal(row.resetCredits, undefined);
+  assert.deepEqual(row.windows, []);
+  assert.equal(row.health.id, 'identity-mismatch');
 });
 
 test('only confirmed authentication failures receive explicit sign-in labels', () => {

@@ -3,8 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ensureDir, pathExists, readJson, writeJson } from '../fs-utils.js';
 import { accountDir, getAccount, updateAccount } from './store.js';
-import { ensureCodexAccessToken } from './codex.js';
-import { defaultClaudeHome, ensureClaudeAccessToken, isActiveClaudeAccount, readClaudeAuth } from './claude.js';
+import { codexHome, ensureCodexAccessToken, readCodexAuth } from './codex.js';
+import { claudeHome, defaultClaudeHome, ensureClaudeAccessToken, isActiveClaudeAccount, readClaudeAuth } from './claude.js';
+import { assertManagedCredentialIdentity, assertSameCredentialIdentity, credentialIdentity } from './credential-safety.js';
 import { listAgentProcesses, matchingAgentProcesses } from './processes.js';
 import { deadLogin, deadLoginError } from './renewals.js';
 import { claudeApiHeaders } from './claude-oauth.js';
@@ -64,7 +65,10 @@ export async function clearQuotaCache(accountId, options = {}) {
 // drift into behaving differently.
 async function getUsage(accountId, read, fetchUsage, options = {}) {
   const ttl = Number.isFinite(options.ttlMs) ? options.ttlMs : DEFAULT_QUOTA_TTL_MS;
-  const cached = await readQuotaCache(accountId, options);
+  const stored = await readQuotaCache(accountId, options);
+  const cacheMatches = !options.credentialIdentity || stored?.credentialIdentity === options.credentialIdentity ||
+    (!stored?.credentialIdentity && stored?.authenticationFailure);
+  const cached = cacheMatches ? stored : null;
 
   // A cached reading with no windows in it is a parse miss, not a fact about
   // the subscription, so it never satisfies a read. Otherwise a bad parse -
@@ -98,7 +102,7 @@ async function getUsage(accountId, read, fetchUsage, options = {}) {
 
   try {
     const usage = await fetchUsage(auth, options);
-    await writeQuotaCache(accountId, { accountId, ...usage }, options);
+    await writeQuotaCache(accountId, { accountId, ...usage, credentialIdentity: options.credentialIdentity }, options);
     return { accountId, ...usage, fromCache: false };
   } catch (caught) {
     // A rejected access token on its own means "repair": renewing may fix it.
@@ -116,6 +120,10 @@ async function getUsage(accountId, read, fetchUsage, options = {}) {
 }
 
 async function usageFailure(accountId, cached, error, options = {}) {
+  if (error?.code === 'ACCOUNT_IDENTITY_MISMATCH') return {
+    accountId, error: error.message, identityMismatch: true, windows: [],
+    fetchedAt: new Date().toISOString()
+  };
   const state = failureState(error);
   // An earlier read in the same renewal gap may have been recorded as a
   // rejected login. It was not one, and a reading with no windows has nothing
@@ -129,6 +137,7 @@ async function usageFailure(accountId, cached, error, options = {}) {
         accountId,
         error: error.message,
         ...state,
+        credentialIdentity: options.credentialIdentity,
         fetchedAt: new Date().toISOString(),
         windows: []
       };
@@ -190,6 +199,9 @@ export async function recordAuthenticationFailure(accountId, failure, options = 
 }
 
 export async function getCodexUsage(accountId, options = {}) {
+  const identity = await checkUsageIdentity(accountId, 'codex', options);
+  if (identity?.identityMismatch) return identity;
+  options = { ...options, credentialIdentity: identity };
   // Renew before reading, exactly as the Claude path does. An idle account is
   // renewed inside the proactive window before its access token expires. The
   // active account is left for Codex to refresh. A caller can still override
@@ -201,6 +213,9 @@ export async function getCodexUsage(accountId, options = {}) {
 }
 
 export async function getClaudeUsage(accountId, options = {}) {
+  const identity = await checkUsageIdentity(accountId, 'claude', options);
+  if (identity?.identityMismatch) return identity;
+  options = { ...options, credentialIdentity: identity };
   const usage = await getUsage(
     accountId,
     readClaudeForUsage,
@@ -209,6 +224,19 @@ export async function getClaudeUsage(accountId, options = {}) {
   );
   await reconcileUsagePlan(accountId, usage, options);
   return usage;
+}
+
+async function checkUsageIdentity(accountId, provider, options) {
+  try {
+    const auth = provider === 'codex'
+      ? await readCodexAuth(codexHome(accountId, options))
+      : await readClaudeAuth(claudeHome(accountId, options), options);
+    await assertManagedCredentialIdentity(accountId, provider, auth, options);
+    return auth ? JSON.stringify(credentialIdentity(provider, auth)) : undefined;
+  } catch (error) {
+    if (error.code === 'ACCOUNT_IDENTITY_MISMATCH') return usageFailure(accountId, null, error, options);
+    throw error;
+  }
 }
 
 async function reconcileUsagePlan(accountId, usage, options = {}) {
@@ -255,6 +283,8 @@ async function fetchClaudeUsageForAccount(accountId, auth, options) {
     if (!(await isActiveClaudeAccount(accountId, options))) throw error;
     // Claude Code may have renewed the login while the request was in flight.
     const live = await readClaudeAuth(defaultClaudeHome(options), options);
+    await assertManagedCredentialIdentity(accountId, 'claude', live, options);
+    assertSameCredentialIdentity('claude', auth, live);
     if (live?.accessToken && live.accessToken !== auth.accessToken) return fetchClaudeUsage(live, options);
     if (claudeTokenExpired(live || auth) && (await claudeIsRunning(options))) throw claudeRenewingError();
     throw error;
@@ -415,6 +445,7 @@ export async function fetchCodexUsage(auth, options = {}) {
   }
 
   const payload = await readResponseJson(response, 'codex', 'usage response');
+  assertSameCredentialIdentity('codex', auth, { accountId: payload?.account_id, claims: { email: payload?.email } });
   const usage = validateUsagePayload('codex', payload, normalizeCodexUsage(payload));
 
   // The usage response carries the count but not necessarily the individual
