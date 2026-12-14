@@ -29,6 +29,15 @@ test('agent process matching ignores editors and test names but finds native and
   assert.deepEqual(matchingAgentProcesses('claude', processes).map((item) => item.pid), [12, 14]);
 });
 
+test('process blockers identify whether guarded clients must also stop', async () => {
+  for (const allowGuarded of [false, true]) {
+    await assert.rejects(() => assertAgentStopped('codex', {
+      agentProcesses: [{ name: 'codex.exe', pid: 7 }], allowGuarded,
+      scanAuthGuard: async () => false
+    }), (error) => error.code === 'PROVIDER_RUNNING' && error.requiresAllStopped === !allowGuarded);
+  }
+});
+
 test('Codex Windows app host is matched without treating unrelated ChatGPT apps as Codex', () => {
   const running = [
     {

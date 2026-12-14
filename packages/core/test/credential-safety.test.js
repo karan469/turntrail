@@ -56,6 +56,68 @@ async function installLive(provider, id, options) {
   return path.join(live, files[0]);
 }
 
+test('Codex switches with guarded sessions using only the incoming access token', async (t) => {
+  const options = await sandbox(t);
+  await add(options, 'codex', 'old');
+  await add(options, 'codex', 'incoming');
+  const live = await installLive('codex', 'old', options);
+  const oldFile = path.join(codexHome('old', options), 'auth.json');
+  const incomingFile = path.join(codexHome('incoming', options), 'auth.json');
+  const oldBytes = await fs.readFile(oldFile);
+  const incomingBytes = await fs.readFile(incomingFile);
+  const calls = [];
+  await activateCodexAccount('incoming', {
+    ...options,
+    agentProcesses: [{ name: 'codex.exe', pid: 71, executablePath: 'synthetic-codex' }],
+    scanAuthGuard: async () => true,
+    fetch: async (url, request) => {
+      calls.push({ url, request });
+      assert.doesNotMatch(url, /oauth|token/);
+      assert.equal(request.body, undefined);
+      return { ok: true, status: 200, json: async () => ({
+        account_id: 'workspace-incoming', email: 'incoming@example.com', plan_type: 'plus',
+        rate_limit: { allowed: true, primary_window: { used_percent: 20 } }
+      }) };
+    }
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await fs.readFile(live), incomingBytes);
+  assert.deepEqual(await fs.readFile(incomingFile), incomingBytes);
+  assert.deepEqual(await fs.readFile(oldFile), oldBytes);
+});
+
+for (const scenario of ['expired', 'rejected', 'network', 'wrong-identity', 'changed']) {
+  test(`Codex guarded switch: ${scenario} cannot install an unchecked login or spend refresh tokens`, async (t) => {
+    const options = await sandbox(t);
+    await add(options, 'codex', 'old');
+    await add(options, 'codex', 'incoming', scenario === 'expired');
+    const live = await installLive('codex', 'old', options);
+    const liveBytes = await fs.readFile(live);
+    let calls = 0;
+    const code = scenario === 'expired' || scenario === 'rejected' ? 'PROVIDER_RUNNING'
+      : scenario === 'wrong-identity' ? 'ACCOUNT_IDENTITY_MISMATCH'
+        : scenario === 'changed' ? 'CREDENTIAL_CHANGED' : 'NETWORK_ERROR';
+    await assert.rejects(() => activateCodexAccount('incoming', {
+      ...options,
+      agentProcesses: [{ name: 'codex.exe', pid: 71, executablePath: 'synthetic-codex' }],
+      scanAuthGuard: async () => true,
+      fetch: async (url) => {
+        calls++;
+        assert.doesNotMatch(url, /oauth|token/);
+        if (scenario === 'network') throw Object.assign(new Error('Offline'), { code: 'NETWORK_ERROR' });
+        if (scenario === 'rejected') return { ok: false, status: 401 };
+        if (scenario === 'changed') await fs.writeFile(path.join(codexHome('incoming', options), 'auth.json'), codex('incoming', 'external'));
+        return { ok: true, status: 200, json: async () => ({
+          account_id: scenario === 'wrong-identity' ? 'workspace-other' : 'workspace-incoming',
+          rate_limit: { allowed: true, primary_window: { used_percent: 20 } }
+        }) };
+      }
+    }), (error) => error.code === code && (code !== 'PROVIDER_RUNNING' || error.requiresAllStopped === true));
+    assert.equal(calls, scenario === 'expired' ? 0 : 1);
+    assert.deepEqual(await fs.readFile(live), liveBytes);
+  });
+}
+
 for (const provider of ['codex', 'claude']) {
   test(`${provider}: even guarded native clients block spending an idle account refresh token`, async (t) => {
     const options = await sandbox(t);

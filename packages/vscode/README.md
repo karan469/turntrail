@@ -254,10 +254,13 @@ the bar; clicking switches that agent's account.
 Every account stays signed in, so switching back is one more click; the confirmation also offers **Undo** and
 **Reload Window**.
 
-For Codex OAuth accounts, switching first rotates the incoming refresh token with OpenAI. This
-detects a login revoked server-side even when its local JWT expiry is still in the future. Failed
-verification leaves the current live credential untouched instead of reporting a file copy as a
-successful account switch.
+For Codex OAuth accounts, switching verifies the incoming login before changing the default.
+While guarded clients are running, a still-valid access token is checked with OpenAI's usage
+endpoint without spending its refresh token. When clients are stopped, Turntrail renews the
+incoming login. Expired or rejected access tokens require renewal with all clients stopped.
+Failed verification leaves the current live credential untouched instead of reporting a file
+copy as a successful account switch. A successful access-token check does not guarantee that
+the provider will accept a future refresh grant.
 
 If the provider is stopped, **Use this** switches immediately. Current Codex and Claude Code
 builds can stay running through a switch: before refreshing, they re-read the login and back off if
@@ -268,11 +271,15 @@ checked once per file and remembered by size and date. On Linux the running exec
 until their window is reloaded or the Codex app restarts; Claude Code should pick up the new login
 by itself.
 
-If an older build without that guard is running, or one Turntrail cannot read, Turntrail lists those
-processes and offers two options. **Option 1** ends only them and switches at once, interrupting
-whatever they were doing. **Option 2** waits up to 15 minutes for you to close them and then switches
-by itself, reopening the initiating workspace if you closed that window. Updating the agent removes
-the need for either. A queued request never contains credentials.
+If a client has no verifiable guard, or token renewal requires all clients stopped, Turntrail lists
+the blockers and offers **Stop Codex & ChatGPT and switch** or **Wait for me to close them**.
+The stop action interrupts active tasks in all detected Codex CLI/IDE services and the Codex
+desktop app, including its `ChatGPT.exe` host, to prevent respawning children. Editors and
+unrelated ChatGPT installations stay open. Nothing is terminated without that explicit choice.
+The wait action keeps work running and queues the switch for up to 15 minutes, reopening the
+initiating workspace if you closed that window. Renewal waits include guarded clients too;
+updating a client does not remove the refresh-token race. A queued request contains no credentials.
+Claude uses the same recovery dialog, scoped to its own processes.
 
 | Action | Effect |
 |--------|--------|

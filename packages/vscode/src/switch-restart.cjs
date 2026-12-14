@@ -33,6 +33,7 @@ async function createSwitchRequest(directory, data, options = {}) {
     provider,
     accountId: String(data.accountId),
     accountLabel: String(data.accountLabel || ''),
+    waitForAll: data.waitForAll === true,
     requestedAt: new Date(requestedAt).toISOString(),
     deadlineAt: new Date(requestedAt + timeoutMs).toISOString(),
     editorHostPid: positiveInteger(data.editorHostPid),

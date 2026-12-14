@@ -6,7 +6,7 @@ import { accountDir, listAccounts, updateAccount } from './store.js';
 import { refreshCodexToken } from './codex-oauth.js';
 import { renewLogin } from './renewals.js';
 import { validateCodexCredentialPayload } from './provider-contracts.js';
-import { assertAgentStopped } from './processes.js';
+import { assertAgentStopped, listAgentProcesses, matchingAgentProcesses } from './processes.js';
 import { sameAccountIdentity, withUniqueAccountIdentity } from './identity.js';
 import {
   assertManagedCredentialIdentity, assertSameCredentialIdentity, backupCredential, bindCredentialIdentity,
@@ -321,23 +321,38 @@ async function activateCodexAccountUnlocked(accountId, options) {
     }
   }
 
-  // Renew the incoming account before installing it, so a switch never lands on
-  // an expired token. Safe to refresh here: the account is not active yet, so
-  // nothing else is rotating its refresh token. If renewal is impossible - the
-  // saved login has lapsed past recovery - report it rather than silently
-  // installing a dead credential.
+  // Verify the incoming login before installing it. Refresh grants require all
+  // native clients to stop: even an inactive login may be held by an old session.
   let incoming = await readCodexAuth(codexHome(accountId, options));
   await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
   const incomingExpiry = codexAccessTokenExpiry(incoming?.accessToken);
   const canVerifyOauth = Boolean(
     incoming?.accessToken && incoming?.refreshToken && Number.isFinite(incomingExpiry)
   );
+  let verifiedBytes;
+  // A guarded client may retain this login in memory. Validate a fresh access
+  // token without spending the refresh token it could also own. Renewal still
+  // requires every provider client to stop; a write-back guard is not a lock.
+  if (!options.offline && canVerifyOauth && incomingExpiry - EXPIRY_SKEW_MS > Date.now() &&
+      matchingAgentProcesses(CODEX_PROVIDER, await listAgentProcesses(options)).length > 0) {
+    const snapshot = await readCodexSnapshot(codexHome(accountId, options));
+    await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, snapshot.auth, options);
+    const { fetchCodexUsage } = await import('./quota.js');
+    try {
+      await fetchCodexUsage(snapshot.auth, { ...options, includeResetCreditDetails: false });
+      verifiedBytes = snapshot.bytes;
+    } catch (error) {
+      // A rejected access token may still be renewable. The renewal below
+      // reports PROVIDER_RUNNING so the UI can offer an explicit stop action.
+      if (error.code !== 'AUTH_REJECTED') throw error;
+    }
+  }
   incoming = await ensureCodexAccessToken(accountId, {
     ...options,
     // A JWT can remain locally unexpired after OpenAI has revoked its login.
     // Rotating an inactive account's refresh token proves the saved session is
     // still accepted before it replaces the live Codex credential.
-    forceRefresh: canVerifyOauth,
+    forceRefresh: canVerifyOauth && !verifiedBytes,
     // Reapplying an account after signing in again is safe only after the
     // process guard above confirms Codex has stopped owning this token.
     allowActiveRefresh: alreadyActive
@@ -351,6 +366,7 @@ async function activateCodexAccountUnlocked(accountId, options) {
   await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: true });
   if (!equalBytes(await credentialBytes(targetAuth), liveSnapshot.bytes)) throw credentialChangedError();
   const incomingSnapshot = await readCodexSnapshot(codexHome(accountId, options));
+  if (verifiedBytes && !equalBytes(incomingSnapshot.bytes, verifiedBytes)) throw credentialChangedError();
   await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incomingSnapshot.auth, options);
   assertSameCredentialIdentity(CODEX_PROVIDER, incoming, incomingSnapshot.auth);
   let backup;

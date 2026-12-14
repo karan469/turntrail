@@ -31,6 +31,7 @@ test('queued switch requests contain no credentials and prevent duplicate provid
     provider: 'codex',
     accountId: 'account-1',
     accountLabel: 'Work',
+    waitForAll: true,
     editorHostPid: 42,
     relaunch: { executable: path.resolve('Code.exe'), args: ['--new-window', path.resolve('repo')] },
     blockers: [{ pid: 7, name: 'codex.exe', kind: 'ide-background', editor: 'VS Code' }]
@@ -40,6 +41,7 @@ test('queued switch requests contain no credentials and prevent duplicate provid
   const request = JSON.parse(text);
   assert.equal(request.provider, 'codex');
   assert.equal(request.accountId, 'account-1');
+  assert.equal(request.waitForAll, true);
   assert.deepEqual(request.blockers, [
     { pid: 7, name: 'codex.exe', kind: 'ide-background', editor: 'VS Code' }
   ]);
@@ -144,6 +146,20 @@ test('the worker waits for consecutive quiet polls before switching', async () =
     sleep: async () => {}
   });
   assert.equal(reads, 4);
+});
+
+test('a queued renewal waits for guarded clients too when all-process stopping is required', async () => {
+  const samples = [[{ pid: 1, name: 'codex.exe' }], [], []];
+  let reads = 0;
+  const core = {
+    async listAgentProcesses() { reads++; return samples.shift() || []; },
+    matchingAgentProcesses(_provider, processes) { return processes; },
+    async unguardedAgentProcesses() { throw new Error('Must not ignore guarded clients'); }
+  };
+  await waitForProviderStop('codex', new Date(Date.now() + 60_000).toISOString(), core, {
+    waitForAll: true, quietPolls: 2, pollMs: 0, sleep: async () => {}
+  });
+  assert.equal(reads, 3);
 });
 
 test('the worker validates the account, waits, switches, records success, and removes its request', async () => {

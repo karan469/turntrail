@@ -73,7 +73,10 @@ export async function assertAgentStopped(provider, options = {}) {
   const advice = options.allowGuarded
     ? `These run a ${label} too old to notice a login change. Close or update them, then retry. `
     : `Close its CLI sessions and desktop app, and close or reload IDE windows hosting the ${label} extension, then retry. `;
-  throw new Error(`${label} is still running: ${details}${extra}. ${advice}Turntrail did not change the live credential.`);
+  const error = new Error(`${label} is still running: ${details}${extra}. ${advice}Turntrail did not change the live credential.`);
+  error.code = 'PROVIDER_RUNNING';
+  error.requiresAllStopped = options.allowGuarded !== true;
+  throw error;
 }
 
 // Current builds of both agents re-read the shared login before refreshing it

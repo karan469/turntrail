@@ -14,6 +14,7 @@ const { AgentActivity } = require('./agent-activity.cjs');
 const { UsageStore, UsageWebview, projectLimits, workerPath: usageWorkerPath } = require('./usage-view.cjs');
 const { Worker } = require('node:worker_threads');
 const { chooseStatusProvider, terminalProvider } = require('./status-choice.cjs');
+const { switchWithProcessRecovery } = require('./account-switch.cjs');
 const {
   consumeSwitchResults,
   createSwitchRequest,
@@ -213,38 +214,23 @@ async function switchAccount(item) {
   if (!account) return;
 
   const api = await core();
-  const processes = await api.listAgentProcesses().catch((error) => {
-    vscode.window.showErrorMessage(`Turntrail: could not inspect running agent processes — ${error.message}`);
-    return undefined;
-  });
-  if (!processes) return;
-  const running = api.matchingAgentProcesses(account.provider, processes).length > 0;
-  const blockers = await unguardedBlockers(account.provider, processes, api);
-  if (blockers.length > 0) {
-    const proceed = await handleRunningProviderProcesses(account, blockers, api);
-    if (!proceed) return;
-  }
-
-  const activate = account.provider === 'claude' ? api.activateClaudeAccount : api.activateCodexAccount;
-  const captureFailure = (error) => ({ error: error.message, code: error.code });
-  let result = await activate(account.id).catch(captureFailure);
-  if (result?.error) {
-    const raced = await api.listAgentProcesses().catch(() => []);
-    const racedBlockers = await unguardedBlockers(account.provider, raced, api);
-    if (racedBlockers.length > 0) {
-      const proceed = await handleRunningProviderProcesses(account, racedBlockers, api);
-      if (!proceed) return;
-      result = await activate(account.id).catch(captureFailure);
-    }
-  }
-  if (result?.error) {
-    await accountsProvider.markAuthenticationFailure(account.id, {
-      code: result.code,
-      message: result.error
+  let switched;
+  try {
+    switched = await switchWithProcessRecovery(account, api, {
+      window: vscode.window,
+      progressLocation: vscode.ProgressLocation,
+      queueSwitch: queueSwitchAfterProviderStops
     });
-    vscode.window.showErrorMessage(`Turntrail: could not switch to "${account.label}" — ${result.error}`);
+  } catch (error) {
+    await accountsProvider.markAuthenticationFailure(account.id, {
+      code: error.code,
+      message: error.message
+    });
+    vscode.window.showErrorMessage(`Turntrail: could not switch to "${account.label}" — ${error.message}`);
     return;
   }
+  if (!switched) return;
+  const { running } = switched;
   agentActivity?.record(account.provider);
   await accountsProvider.reloadUsage({ offline: true });
 
@@ -262,7 +248,7 @@ async function switchAccount(item) {
       : ' Open Claude Code sessions should pick up the new login by themselves; reload a window if one does not.';
   vscode.window
     .showInformationMessage(
-      `${agentName(account.provider)} is now using "${account.label}"${remaining}.${openSessions}`,
+      `${agentName(account.provider)} default login is now "${account.label}"${remaining}.${openSessions}`,
       'Reload Window',
       'Undo'
     )
@@ -272,76 +258,7 @@ async function switchAccount(item) {
     });
 }
 
-// The running clients that would block a switch, classified for the dialog.
-// Clients that carry their vendor's guard are left out: they cannot write the
-// previous login back, so they can keep running through the switch. The first
-// check reads each binary once, so it can take a few seconds.
-async function unguardedBlockers(provider, processes, api) {
-  if (api.matchingAgentProcesses(provider, processes).length === 0) return [];
-  const unguarded = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Window, title: `Turntrail: checking running ${agentName(provider)} processes` },
-    () => api.unguardedAgentProcesses(provider, processes)
-  );
-  const pids = new Set(unguarded.map((item) => item.pid));
-  return api.classifyAgentProcesses(provider, processes).filter((item) => pids.has(item.pid));
-}
-
-async function handleRunningProviderProcesses(account, blockers, api) {
-  const agent = agentName(account.provider);
-  const listed = blockers.slice(0, 4).map((item) => {
-    const where = item.editor ? ` in ${item.editor}` : item.client ? ` in the ${item.client}` : '';
-    const file = item.executablePath ? ` — ${item.executablePath}` : '';
-    return `• ${item.name || 'process'} (PID ${item.pid})${where}${file}`;
-  });
-  if (blockers.length > 4) listed.push(`• and ${blockers.length - 4} more`);
-  const choice = await vscode.window.showWarningMessage(
-    `Some ${agent} processes must close before switching to "${account.label}".`,
-    {
-      modal: true,
-      detail:
-        `${listed.join('\n')}\n\n` +
-        `These run an older ${agent} that does not notice a login change and could write the previous login ` +
-        `back over the new one. Other ${agent} sessions can stay open. Updating ${agent} lets Turntrail switch ` +
-        `without closing anything.\n\n` +
-        `Option 1 — Close them and switch now.\nTurntrail ends only the processes above and switches at once. ` +
-        `Any task they are running is interrupted.\n\n` +
-        `Option 2 — Wait for me to close them.\nTurntrail keeps watching for up to 15 minutes and switches as soon ` +
-        `as they have exited. If you have to close this editor window to stop them, Turntrail reopens it on this ` +
-        `workspace after the switch.`
-    },
-    'Option 1',
-    'Option 2'
-  );
-  if (choice === 'Option 2') {
-    await queueSwitchAfterProviderStops(account, blockers);
-    return false;
-  }
-  if (choice !== 'Option 1') return false;
-
-  const stopped = await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: `Stopping ${agent} processes`,
-      cancellable: false
-    },
-    () => api.terminateAgentProcesses(account.provider, { onlyUnguarded: true })
-  ).catch((error) => ({ error: error.message }));
-
-  if (stopped?.error) {
-    vscode.window.showErrorMessage(`Turntrail: could not stop ${agent} processes - ${stopped.error}`);
-    return false;
-  }
-  if (stopped.remaining.length > 0) {
-    await queueSwitchAfterProviderStops(account, stopped.remaining);
-    vscode.window.showWarningMessage(
-      `Turntrail: ${agent} restarted before the switch. The switch is queued; close or disable the client that keeps restarting it.`
-    );
-    return false;
-  }
-  return true;
-}
-
-async function queueSwitchAfterProviderStops(account, blockers) {
+async function queueSwitchAfterProviderStops(account, blockers, options = {}) {
   const agent = agentName(account.provider);
   const editors = [...new Set(blockers.map((item) => item.editor).filter(Boolean))];
 
@@ -352,6 +269,7 @@ async function queueSwitchAfterProviderStops(account, blockers) {
       provider: account.provider,
       accountId: account.id,
       accountLabel: account.label,
+      waitForAll: options.waitForAll === true,
       editorHostPid: process.pid,
       relaunch: editorRelaunch(
         { execPath: process.execPath },
@@ -395,7 +313,7 @@ function startSwitchResultMonitor(context) {
           await accountsProvider.reloadUsage({ offline: true });
           const relaunch = result.relaunchError ? ` The editor could not reopen automatically: ${result.relaunchError}` : '';
           const choice = await vscode.window.showInformationMessage(
-            `Turntrail: ${agentName(result.provider)} is now using "${result.accountLabel || result.accountId}".${relaunch}`,
+            `Turntrail: ${agentName(result.provider)} default login is now "${result.accountLabel || result.accountId}".${relaunch}`,
             'Reload Window'
           );
           if (choice === 'Reload Window') await vscode.commands.executeCommand('workbench.action.reloadWindow');

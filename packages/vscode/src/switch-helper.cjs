@@ -22,7 +22,9 @@ async function main(requestPath = process.argv[2], options = {}) {
       throw new Error('The queued account no longer exists or changed provider.');
     }
 
-    await waitForProviderStop(request.provider, request.deadlineAt, core, options.waitOptions);
+    await waitForProviderStop(request.provider, request.deadlineAt, core, {
+      ...options.waitOptions, waitForAll: request.waitForAll === true
+    });
     const activate = request.provider === 'claude' ? core.activateClaudeAccount : core.activateCodexAccount;
     const switched = await activate(request.accountId);
     result = completedResult(request, true, {
@@ -66,10 +68,12 @@ async function waitForProviderStop(provider, deadlineAt, core, options = {}) {
         .join(', ');
       throw new Error(`Timed out waiting for ${provider === 'claude' ? 'Claude' : 'Codex'} to stop${details ? `: ${details}` : ''}.`);
     }
-    // Only clients that could write the previous login back must exit; the
-    // switch routine itself enforces the same rule again before writing.
+    // Renewal requires every client to exit; a simple guarded swap only waits
+    // for unknown writers. Activation enforces the rule again before writing.
     const processes = await core.listAgentProcesses();
-    lastMatches = await core.unguardedAgentProcesses(provider, processes);
+    lastMatches = options.waitForAll
+      ? core.matchingAgentProcesses(provider, processes)
+      : await core.unguardedAgentProcesses(provider, processes);
     quiet = lastMatches.length === 0 ? quiet + 1 : 0;
     if (quiet < quietPolls) await sleep(pollMs);
   }
