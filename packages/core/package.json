@@ -1,6 +1,6 @@
 {
   "name": "@turntrail/core",
-  "version": "0.18.32",
+  "version": "0.18.33",
   "description": "Core ledger, transcript, snapshot, and handoff logic for Turntrail.",
   "type": "module",
   "main": "src/index.js",
