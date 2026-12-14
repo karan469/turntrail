@@ -91,10 +91,12 @@ export {
   createAccount,
   getAccount,
   listAccounts,
+  moveAccount,
   readRegistry,
   removeAccount,
   updateAccount
 } from './accounts/store.js';
+export { recoverAccountCredential } from './accounts/recovery.js';
 export {
   activateCodexAccount,
   activeCodexAccountId,

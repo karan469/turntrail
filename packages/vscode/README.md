@@ -143,9 +143,11 @@ the card shows the last handoff with **Open** and **Copy prompt** beside it.
 ## Accounts
 
 An **Accounts** panel in the activity bar lists your Codex and Claude accounts in two labelled
-sections. Each section has its own pooled bar, because the two quotas are not the same currency and
-switching one has no effect on the other. Buttons are always visible, so nothing needs the command
-palette.
+sections. Each section summarizes account readiness and comparable limit windows, without adding
+percentages across accounts. Switching one provider has no effect on the other.
+
+Drag a card by its grip to reorder it within its provider. The order is shared across workspaces
+on this machine. Alt+Up/Down also moves a card when its grip has keyboard focus.
 
 Each limit window gets **its own labelled bar** — a Claude account shows one for the five-hour
 window and one for the weekly, a Codex subscription shows whichever its API reports. Each bar is
@@ -226,6 +228,14 @@ macOS keeps Claude credentials in the Keychain rather than a file, so there is n
 adopt there.
 
 ### Switching
+
+A **Credential mismatch** hides untrusted usage and offers **Sign in again** and **Recover from
+backup** on the same card. Neither changes its id or name, and both reject a different account's
+identity. Recovery selects a credential file, backs up what it replaces, and clears only that card's
+old quota cache; it does not switch the live login. Codex recovery is offline. Claude must verify
+the candidate with its profile endpoint, without refreshing the token. If that verification fails,
+use a newer backup or sign in again. Backups preserve credential bytes, not provider authorization:
+expired, revoked, or already-rotated tokens may no longer work. Treat all backup files as secrets.
 
 **Click "Use this" to switch.** The official CLIs and extensions read one credential path each, so
 switching rewrites it — which is exactly what makes the *official* UI start using the account you

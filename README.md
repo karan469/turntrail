@@ -288,6 +288,9 @@ The section header reports how many accounts are ready, stale, blocked, or need 
 comparable windows such as five-hour, weekly, and monthly limits. It never adds percentages across
 accounts or windows: those allowances are not interchangeable.
 
+Drag a card by its grip to reorder accounts within a provider. The order is saved on this machine
+and shared across workspaces. With the grip focused, Alt+Up/Down moves the card using the keyboard.
+
 Each limit window gets **its own labelled bar** — a Claude account shows one for the five-hour
 window and one for the weekly, a Codex subscription shows whichever its API reports. Each bar is
 coloured by its own state and carries its own reset, so a healthy weekly allowance is not painted
@@ -438,6 +441,13 @@ Credential operations are serialized across Turntrail windows. Each account reta
 identity; a conflicting or unverifiable login is blocked as **Credential mismatch**, without
 refreshing it or displaying another account's usage. Keep that account and its backups for recovery
 rather than removing it. A login changed by another process during a switch aborts the switch.
+
+Mismatched cards offer **Sign in again** and **Recover from backup**. Both retain the existing card's
+id and name and reject a login that does not match its registered identity. Recovery lets you choose
+a credential file, archives the replaced login, and clears that card's old quota cache without
+switching the live provider login. Codex backup recovery is offline; Claude requires a successful
+profile lookup with the candidate access token before saving it, and never refreshes the candidate.
+An unverifiable Claude backup is left unused: sign in again or select a newer file instead.
 
 Previous and incoming credential generations are archived locally under the accounts storage root's
 `credential-backups/`, separately from workspace ledgers. They are sensitive plaintext login files:

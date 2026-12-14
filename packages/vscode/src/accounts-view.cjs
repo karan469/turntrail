@@ -145,6 +145,15 @@ class AccountsStore {
     this.emitter.fire(await this.viewModel());
   }
 
+  async moveAccount(id, targetId, after) {
+    try {
+      const api = await this.core();
+      await api.moveAccount(id, targetId, { after: after === true });
+    } finally {
+      await this.refresh();
+    }
+  }
+
   // The last handoff, so the panel can offer to reopen or re-copy it. Owned by
   // the extension (it lives in globalState), pushed in here for rendering.
   setHandoff(latest) {
@@ -402,9 +411,15 @@ class AccountsWebview {
         this.store.viewModel().then((model) => this.post(model, { force: true })).catch(() => {});
         return;
       }
+      if (message?.type === 'move') {
+        return this.store.moveAccount(message.id, message.targetId, message.after).catch(() => {
+          view.webview.postMessage({ type: 'orderError', message: 'Could not save account order. Try again.' });
+        });
+      }
       const commands = {
         switch: 'turntrail.switchAccount',
         signin: 'turntrail.signInAccount',
+        recover: 'turntrail.recoverAccountLogin',
         terminal: 'turntrail.openAccountTerminal',
         raw: 'turntrail.showRawUsage',
         forget: 'turntrail.forgetAccount',
@@ -444,6 +459,7 @@ class AccountsWebview {
         this.refreshedVisibleSession = false;
         return;
       }
+      this.refresh().catch(() => {});
       this.refreshStaleOnOpen();
     });
     this.post(await this.store.viewModel());
@@ -574,6 +590,17 @@ function html(webview) {
   }
   .item:hover { background: var(--vscode-list-hoverBackground); }
   .item.active { border-color: var(--edge); background: var(--vscode-list-inactiveSelectionBackground); }
+  .item.dragging { opacity: 0.5; }
+  .item.drop-before { box-shadow: inset 0 2px var(--vscode-focusBorder); }
+  .item.drop-after { box-shadow: inset 0 -2px var(--vscode-focusBorder); }
+  .drag-handle {
+    flex: none; width: 20px; height: 26px; padding: 0; border: 0;
+    background: transparent; color: var(--dim); cursor: grab;
+    opacity: 0.55; line-height: 1; font-size: 16px;
+  }
+  .drag-handle:active { cursor: grabbing; }
+  .drag-handle:hover, .drag-handle:focus-visible { opacity: 1; }
+  .order-error { color: var(--vscode-errorForeground); padding: 0 10px 8px; }
   .head { display: flex; align-items: center; gap: 9px; }
   .avatar {
     flex: none;
@@ -925,8 +952,9 @@ function renderRow(row) {
     '<button class="' + (cls || '') + '" data-act="' + action + '" data-id="' + id +
     '" data-provider="' + provider + '">' + text + '</button>';
 
-  return '<li class="item' + (row.active ? ' active' : '') + '">' +
+  return '<li class="item' + (row.active ? ' active' : '') + '" data-account="' + id + '" data-provider="' + provider + '">' +
     '<div class="head">' +
+      '<button class="drag-handle" draggable="true" data-drag="' + id + '" title="Reorder account" aria-label="Reorder ' + esc(row.label) + '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">&#8942;&#8942;</button>' +
       '<span class="avatar" style="--tint:' + tint(row.id) + '">' + esc((row.label || '?').slice(0, 1).toUpperCase()) + '</span>' +
       '<span class="ident">' +
         '<span class="name" data-name="' + id + '"><b>' + esc(row.label) + '</b>' +
@@ -960,7 +988,7 @@ function renderRow(row) {
     '<div class="actions">' +
       // A rejected access token may only need renewing; a refused refresh
       // token needs a new sign-in.
-      (row.identityMismatch ? '' : row.requiresRevalidation && !row.requiresSignIn
+      (row.identityMismatch ? act('signin', 'Sign in again', 'primary') : row.requiresRevalidation && !row.requiresSignIn
         ? act('repair', 'Repair login', 'primary')
         : authenticationFailure
         ? act('signin', 'Sign in again', 'primary')
@@ -970,6 +998,7 @@ function renderRow(row) {
             ? act('switch', 'Update ' + (row.provider === 'claude' ? 'Claude' : 'Codex') + ' login', 'primary')
             : (row.active || !row.signedIn ? '' : act('switch', 'Use this', 'primary')))) +
       (row.identityMismatch || authenticationFailure || row.signedIn ? '' : act('signin', 'Sign in', 'primary')) +
+      (row.identityMismatch || authenticationFailure || !row.signedIn ? act('recover', 'Recover from backup') : '') +
       (row.signedIn ? act('terminal', 'Terminal') : '') +
       (row.signedIn ? act('raw', 'Raw Response') : '') +
       '<button data-ask="' + id + '">Remove</button>' +
@@ -1098,13 +1127,83 @@ function renderHandoff(latest) {
 
 function render(model) {
   const root = document.getElementById('root');
-  if (!model || !model.sections) return;
+  if (!model || !model.sections || draggingAccount) return;
+  const focusedGrip = document.activeElement?.dataset?.drag;
   root.innerHTML = '<div class="agents">' +
     model.sections.map(renderSection).join('') +
     renderHandoff(model.handoff) +
     renderMaintenance(model.maintenance) +
     '</div>';
+  if (focusedGrip) document.querySelector('[data-drag="' + CSS.escape(focusedGrip) + '"]')?.focus();
 }
+
+let draggingAccount;
+
+function clearDropMarkers() {
+  document.querySelectorAll('.drop-before, .drop-after').forEach((item) => item.classList.remove('drop-before', 'drop-after'));
+}
+
+function moveRow(id, targetId, after) {
+  const section = lastModel?.sections.find((s) => s.rows.some((row) => row.id === id));
+  if (!section || id === targetId || !section.rows.some((row) => row.id === targetId)) return;
+  const from = section.rows.findIndex((row) => row.id === id);
+  const row = section.rows.splice(from, 1)[0];
+  const to = section.rows.findIndex((r) => r.id === targetId) + (after ? 1 : 0);
+  section.rows.splice(to, 0, row);
+  render(lastModel);
+  vscode.postMessage({ type: 'move', id, targetId, after });
+}
+
+document.addEventListener('dragstart', (event) => {
+  const handle = event.target.closest('[data-drag]');
+  if (!handle) { event.preventDefault(); return; }
+  const item = handle.closest('[data-account]');
+  draggingAccount = { id: item.dataset.account, provider: item.dataset.provider };
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', draggingAccount.id);
+  event.dataTransfer.setDragImage(item, 20, 20);
+  item.classList.add('dragging');
+});
+
+document.addEventListener('dragover', (event) => {
+  clearDropMarkers();
+  const item = event.target.closest('[data-account]');
+  if (!draggingAccount || !item || item.dataset.provider !== draggingAccount.provider || item.dataset.account === draggingAccount.id) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  const rect = item.getBoundingClientRect();
+  item.classList.add(event.clientY > rect.top + rect.height / 2 ? 'drop-after' : 'drop-before');
+});
+
+document.addEventListener('drop', (event) => {
+  const item = event.target.closest('[data-account]');
+  if (!draggingAccount || !item || item.dataset.provider !== draggingAccount.provider) return;
+  event.preventDefault();
+  const id = draggingAccount.id;
+  const targetId = item.dataset.account;
+  const rect = item.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  draggingAccount = undefined;
+  clearDropMarkers();
+  moveRow(id, targetId, after);
+});
+
+document.addEventListener('dragend', () => {
+  draggingAccount = undefined;
+  clearDropMarkers();
+  render(lastModel);
+});
+
+document.addEventListener('keydown', (event) => {
+  const handle = event.target.closest('[data-drag]');
+  if (!handle || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  const item = handle.closest('[data-account]');
+  const sibling = event.key === 'ArrowUp' ? item.previousElementSibling : item.nextElementSibling;
+  if (!sibling) return;
+  moveRow(item.dataset.account, sibling.dataset.account, event.key === 'ArrowDown');
+  document.querySelector('[data-drag="' + CSS.escape(item.dataset.account) + '"]')?.focus();
+});
 
 // The switch for background credential maintenance. It is offered once at
 // startup in a notification that is gone in seconds; this is where it lives.
@@ -1206,6 +1305,14 @@ document.addEventListener('click', (event) => {
 
 let lastModel;
 window.addEventListener('message', (event) => {
+  if (event.data?.type === 'orderError') {
+    const error = document.createElement('div');
+    error.className = 'order-error';
+    error.setAttribute('role', 'alert');
+    error.textContent = event.data.message;
+    document.getElementById('root').prepend(error);
+    return;
+  }
   if (event.data?.type === 'state') {
     lastModel = event.data.model;
     render(lastModel);

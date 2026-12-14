@@ -1,4 +1,6 @@
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 const vscode = require('vscode');
 const { allowedLoginUrl, appendBoundedOutput } = require('./security.cjs');
@@ -39,13 +41,17 @@ class LoginPanel {
     this.operationController = undefined;
     this.provisionalAccountId = undefined;
     this.duplicateAccountId = undefined;
+    this.lastStatus = undefined;
   }
 
   async open(target = {}) {
     const provider = target.provider || 'codex';
     const changingTarget = this.target &&
       (this.target.accountId !== target.accountId || this.provider !== provider);
-    if (changingTarget) await this.cancel();
+    if (changingTarget) {
+      await this.cancel();
+      this.lastStatus = undefined;
+    }
     this.target = target;
 
     if (this.panel && this.provider !== provider) {
@@ -87,7 +93,14 @@ class LoginPanel {
   }
 
   post(message) {
+    if (['running', 'progress', 'done', 'failed', 'idle'].includes(message.type)) this.lastStatus = message;
     this.panel?.webview.postMessage(message);
+  }
+
+  async recover(target) {
+    if (!target?.accountId) throw new Error('Choose an existing account to recover.');
+    await this.open(target);
+    await this.onMessage({ type: 'pickFile', recovery: true });
   }
 
   reportFailure(error, method) {
@@ -96,6 +109,7 @@ class LoginPanel {
   }
 
   async cancel() {
+    this.lastStatus = undefined;
     this.pending = undefined;
     this.operationController?.abort();
     if (this.loopback) {
@@ -116,6 +130,11 @@ class LoginPanel {
   }
 
   async onMessage(message) {
+    if (message?.type === 'ready') {
+      this.post({ type: 'ready', label: this.target?.label || '', locked: Boolean(this.target?.accountId) });
+      if (this.lastStatus) this.post(this.lastStatus);
+      return;
+    }
     if (message?.type === 'signInExisting') {
       if (!this.duplicateAccountId || this.operation) return;
       const { getAccount } = await this.core();
@@ -150,7 +169,7 @@ class LoginPanel {
     }
     if (message?.type === 'pickFile') {
       try {
-        await this.runOperation((signal) => this.adoptFromFile(signal));
+        await this.runOperation((signal) => this.adoptFromFile(signal, message.recovery === true));
       } catch (error) {
         this.reportFailure(error, 'paste');
       }
@@ -212,15 +231,30 @@ class LoginPanel {
 
   // Reading the file here rather than in the webview means the credential is
   // never handed to the page at all - only the outcome is.
-  async adoptFromFile(signal) {
+  async adoptFromFile(signal, recovery = false) {
     const claude = this.provider === 'claude';
+    const api = recovery ? await this.core() : undefined;
+    if (recovery && !this.target?.accountId) throw new Error('Choose an existing account to recover.');
+    const backupRoot = recovery ? path.join(api.accountsRoot(), 'credential-backups') : undefined;
     const picked = await vscode.window.showOpenDialog({
-      title: claude ? 'Choose a .credentials.json' : 'Choose an auth.json',
+      title: recovery ? 'Recover saved login for ' + this.target.label : claude ? 'Choose a .credentials.json' : 'Choose an auth.json',
       canSelectMany: false,
-      filters: { 'Agent credential': ['json'] },
-      openLabel: 'Use this login'
+      defaultUri: backupRoot && fs.existsSync(backupRoot) ? vscode.Uri.file(backupRoot) : undefined,
+      filters: { 'Agent credential': ['json', 'jso'], 'All files': ['*'] },
+      openLabel: recovery ? 'Recover saved login' : 'Use this login'
     });
     if (!picked?.length) return;
+
+    if (recovery) {
+      this.post({ type: 'running', method: 'paste' });
+      const accountId = this.target.accountId;
+      const auth = await api.recoverAccountCredential(accountId, picked[0].fsPath, { signal });
+      this.store.usage.delete(accountId);
+      await this.store.reloadUsageOne(accountId, this.provider, { offline: true });
+      this.post({ type: 'done', method: 'paste', recovered: true, label: this.target.label,
+        email: auth.claims?.email || auth.email });
+      return;
+    }
 
     const bytes = await vscode.workspace.fs.readFile(picked[0]);
     await this.adopt(Buffer.from(bytes).toString('utf8'), signal);
@@ -1135,6 +1169,9 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (data.type === 'running') {
+    const target = card(name);
+    target.classList.add('open');
+    target.querySelector('.body').hidden = false;
     within(name, '[data-status]').textContent = STARTING[name] || 'Starting…';
     return;
   }
@@ -1184,7 +1221,10 @@ window.addEventListener('message', (event) => {
     });
     const outcome = $('outcome');
     outcome.hidden = false;
-    outcome.innerHTML = '<span class="ok">Connected.</span> '
+    outcome.innerHTML = data.recovered
+      ? '<span class="ok">Backup restored.</span> Saved login updated for ' + esc(data.label || '') +
+        '. The live login was not changed. The provider may reject an expired or revoked backup.'
+      : '<span class="ok">Connected.</span> '
       + (data.email ? esc(data.email) + ' is now available as “' : '“') + esc(data.label || '') + '”.';
     return;
   }
@@ -1229,6 +1269,7 @@ function esc(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+vscode.postMessage({ type: 'ready' });
 </script>
 </body>
 </html>`;

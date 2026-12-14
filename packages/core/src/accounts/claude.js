@@ -119,13 +119,17 @@ async function readClaudeCredentialState(home) {
   return { kind: raw.claudeAiOauth?.accessToken ? 'usable' : 'blank', file, raw, bytes };
 }
 
-async function claudeSnapshot(home, options) {
-  const state = await readClaudeCredentialState(home);
+async function claudeSnapshot(home, options, replacement = false) {
+  // A separately validated replacement must also be able to repair malformed
+  // old credential bytes. Preserve them without interpreting their identity.
+  const state = replacement
+    ? { file: claudeCredentialsPath(home), bytes: await credentialBytes(claudeCredentialsPath(home)) }
+    : await readClaudeCredentialState(home);
   const configFile = claudeConfigPath(home, options);
   const configBytes = await credentialBytes(configFile);
   const config = configBytes === null ? {} : parseClaudeConfig(configBytes);
   const snapshot = { ...state, configFile, configBytes, config,
-    auth: state.kind === 'missing' ? null : claudeAuthFromState(state, config.oauthAccount) };
+    auth: replacement || state.kind === 'missing' ? null : claudeAuthFromState(state, config.oauthAccount) };
   await assertClaudeSnapshot(snapshot);
   return snapshot;
 }
@@ -645,6 +649,8 @@ export async function importClaudeAuthText(accountId, text, options = {}) {
 async function importClaudeAuthTextUnlocked(accountId, text, options) {
   const value = parseClaudeAuthText(text);
   validateClaudeCredentialPayload(value);
+  assertSameCredentialIdentity(CLAUDE_PROVIDER, { organizationUuid: value.organizationUuid },
+    { organizationUuid: options.profile?.organizationUuid });
   const auth = {
     ...value.claudeAiOauth,
     organizationUuid: value.organizationUuid || options.profile?.organizationUuid,
@@ -659,7 +665,10 @@ async function importClaudeAuthTextUnlocked(accountId, text, options) {
 
 async function saveClaudeAuthText(accountId, value, options) {
   const home = await ensureClaudeHome(accountId, options);
-  const snapshot = await claudeSnapshot(home, options);
+  const snapshot = await claudeSnapshot(home, options, Boolean(options.profile));
+  if (options.expectedCredentialBytes !== undefined && !equalBytes(snapshot.bytes, options.expectedCredentialBytes)) {
+    throw credentialChangedError();
+  }
 
   // A pasted credential carries no email - that lives in the config file, which
   // is not what was pasted - so record what the credential does say about the
@@ -702,7 +711,7 @@ async function saveClaudeCredential(accountId, tokens, profile, options) {
     organizationUuid: profile?.organizationUuid
   };
 
-  await replaceClaudeLogin(await claudeSnapshot(home, options),
+  await replaceClaudeLogin(await claudeSnapshot(home, options, Boolean(profile)),
     Buffer.from(`${JSON.stringify(removeUndefined(credential), null, 2)}\n`),
     profile ? claudeProfileRecord(profile) : undefined, options);
   return recordClaudeAccountIdentity(accountId, options);

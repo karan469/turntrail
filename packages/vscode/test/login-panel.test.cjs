@@ -224,3 +224,73 @@ test('duplicate recovery action is offered only after a confirmed identity colli
   assert.match(createdPanel.webview.html, /if \(data.canSignInExisting\)/);
   assert.match(createdPanel.webview.html, /Sign in to existing account/);
 });
+
+test('backup recovery selects a file for the existing card and never hands credential contents to the page', async () => {
+  const calls=[],messages=[];
+  const previous=vscode.window.showOpenDialog;
+  vscode.window.showOpenDialog=async(options)=>{
+    assert.equal(options.openLabel,'Recover saved login');
+    return [{fsPath:'synthetic-backup.json'}];
+  };
+  try {
+    const store={usage:new Map([['original',{identityMismatch:true}],['other',{requiresSignIn:true}]]),
+      reloadUsageOne:async(...args)=>calls.push(['reload',...args])};
+    const panel=new LoginPanel({},async()=>({
+      accountsRoot:()=>require('node:os').tmpdir(),
+      recoverAccountCredential:async(id,file)=>{
+        calls.push(['recover',id,file]);
+        return {claims:{email:'original@example.com'},refreshToken:'synthetic-private-refresh'};
+      }
+    }),store);
+    await panel.open({provider:'codex',accountId:'original',label:'Original'});
+    createdPanel.webview.postMessage=(m)=>messages.push(m);
+    await panel.recover({provider:'codex',accountId:'original',label:'Original'});
+    assert.deepEqual(calls,[['recover','original','synthetic-backup.json'],['reload','original','codex',{offline:true}]]);
+    assert.equal(panel.target.accountId,'original');
+    assert.equal(panel.provisionalAccountId,undefined);
+    assert.equal(store.usage.has('original'),false);
+    assert.deepEqual(store.usage.get('other'),{requiresSignIn:true});
+    assert.equal(messages.at(-1).recovered,true);
+    assert.doesNotMatch(JSON.stringify(messages),/synthetic-private-refresh|synthetic-backup/);
+  } finally { vscode.window.showOpenDialog=previous; }
+});
+
+test('cancelling backup selection leaves the account intact and a rejected backup fails inside its method', async () => {
+  const previous=vscode.window.showOpenDialog;
+  const messages=[];
+  let restored=0;
+  const panel=new LoginPanel({},async()=>({accountsRoot:()=>require('node:os').tmpdir(),
+    recoverAccountCredential:async()=>{restored++;throw new Error('Credential identity mismatch');}}),{});
+  try {
+    await panel.open({provider:'codex',accountId:'original',label:'Original'});
+    createdPanel.webview.postMessage=(m)=>messages.push(m);
+    vscode.window.showOpenDialog=async()=>undefined;
+    await panel.recover({provider:'codex',accountId:'original',label:'Original'});
+    assert.equal(restored,0);
+    vscode.window.showOpenDialog=async()=>[{fsPath:'synthetic-backup.json'}];
+    await panel.recover({provider:'codex',accountId:'original',label:'Original'});
+    assert.equal(restored,1);
+    assert.equal(messages.at(-1).type,'failed');
+    assert.equal(messages.at(-1).method,'paste');
+    assert.equal(panel.target.accountId,'original');
+  } finally {vscode.window.showOpenDialog=previous;}
+});
+
+test('a newly loaded login page requests the locked target and replays a fast recovery result', async () => {
+  const panel=new LoginPanel({},async()=>({}),{});
+  await panel.open({provider:'codex',accountId:'original',label:'Original'});
+  const messages=[];
+  createdPanel.webview.postMessage=(m)=>messages.push(m);
+  panel.post({type:'failed',method:'paste',message:'Backup could not be verified'});
+  messages.length=0;
+  await panel.onMessage({type:'ready'});
+  assert.deepEqual(messages,[
+    {type:'ready',label:'Original',locked:true},
+    {type:'failed',method:'paste',message:'Backup could not be verified'}
+  ]);
+  const listener=createdPanel.webview.html.indexOf("window.addEventListener('message'");
+  const ready=createdPanel.webview.html.indexOf("vscode.postMessage({ type: 'ready' })");
+  assert.ok(ready>listener);
+  await panel.open({provider:'codex',accountId:'different',label:'Different'});
+  assert.equal(panel.lastStatus,undefined,'another account must not inherit the previous result');
+});

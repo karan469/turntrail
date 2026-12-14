@@ -116,6 +116,23 @@ export async function updateAccount(id, patch, options = {}) {
   }, options);
 }
 
+export async function moveAccount(id, targetId, options = {}) {
+  validatePathSegment(id, 'Account id');
+  validatePathSegment(targetId, 'Target account id');
+  return withFileLock(registryPath(options), async () => {
+    const registry = await readRegistry(options);
+    const account = registry.accounts.find((item) => item.id === id);
+    const target = registry.accounts.find((item) => item.id === targetId);
+    if (!account || !target) throw new Error('Both accounts must still exist before reordering.');
+    if (account.provider !== target.provider) throw new Error('Accounts can only be reordered within the same provider.');
+    if (id === targetId) return;
+    registry.accounts.splice(registry.accounts.indexOf(account), 1);
+    const index = registry.accounts.indexOf(target) + (options.after === true ? 1 : 0);
+    registry.accounts.splice(index, 0, account);
+    await writeRegistry(registry, options);
+  }, options);
+}
+
 // Deleting the credential directory is the destructive half, so it is opt-in.
 // Forgetting an account without `purge` leaves its login on disk and recoverable.
 export async function removeAccount(id, options = {}) {

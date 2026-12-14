@@ -427,7 +427,7 @@ async function importCodexAuthTextUnlocked(accountId, text, options) {
   return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, incoming, async () => {
     await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
     const home = await ensureCodexHome(accountId, options);
-    await replaceCredential(codexAuthPath(home), `${JSON.stringify(value, null, 2)}\n`, options);
+    await replaceCredential(codexAuthPath(home), `${JSON.stringify(value, null, 2)}\n`, options, options.expectedCredentialBytes);
     return recordCodexAccountIdentity(accountId, options);
   }, options);
 }

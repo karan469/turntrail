@@ -111,6 +111,7 @@ async function activateExtension(context) {
     ...compatibleCommands('importCodexAccount', () => importAccount({ provider: 'codex' })),
     ...compatibleCommands('importClaudeAccount', () => importAccount({ provider: 'claude' })),
     ...compatibleCommands('signInAccount', (item) => signInAccount(item)),
+    ...compatibleCommands('recoverAccountLogin', (item) => recoverAccountLogin(item)),
     ...compatibleCommands('refreshAccountQuota', (item) => refreshAccountQuota(item)),
     ...compatibleCommands('useCodexReset', (item) => useCodexReset(item)),
     ...compatibleCommands('repairAccountLogin', (item) => repairAccountLogin(item)),
@@ -758,6 +759,11 @@ async function signInAccount(item) {
   if (account) {
     await loginPanel.open({ provider: account.provider, accountId: account.id, label: account.label });
   }
+}
+
+async function recoverAccountLogin(item) {
+  const account = await resolveAccount(item);
+  if (account) await loginPanel.recover({ provider: account.provider, accountId: account.id, label: account.label });
 }
 
 async function openAccountTerminal(item) {

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const executed = [];
 class EventEmitter {
@@ -183,4 +184,100 @@ test('the Accounts page script announces itself once its listener exists', () =>
   const listener = source.indexOf("window.addEventListener('message'");
   const ready = source.indexOf("vscode.postMessage({ type: 'ready' })");
   assert.ok(listener > 0 && ready > listener, 'ready is sent after the message listener is registered');
+});
+
+async function page() {
+  const { view } = fakeView();
+  await new AccountsWebview(fakeStore({ sections: [] })).resolveWebviewView(view);
+  const source = view.webview.html;
+  const start = source.indexOf('<script nonce');
+  const script = source.slice(source.indexOf('>', start) + 1, source.lastIndexOf('</script>'));
+  const listeners = {}, windowListeners = {}, sent = [];
+  const root = { innerHTML: '', prepend() {} };
+  const document = {
+    getElementById: () => root,
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    querySelectorAll: () => [], querySelector: () => ({ focus() {} })
+  };
+  const context = vm.createContext({ document, window: { addEventListener: (type, fn) => { windowListeners[type] = fn; } },
+    acquireVsCodeApi: () => ({ getState: () => undefined, setState() {}, postMessage: (m) => sent.push(m) }),
+    CSS: { escape: (s) => s }, console });
+  new vm.Script(script).runInContext(context);
+  return { context, root, sent, state: (model) => windowListeners.message({ data: { type: 'state', model } }),
+    event: (type, e) => { for (const fn of listeners[type] || []) fn(e); } };
+}
+
+test('mismatched cards offer safe reauthentication and file recovery, not switching or another account limits', async () => {
+  const p = await page();
+  const row = { id: 'original', label: 'Original', provider: 'codex', email: 'original@example.com',
+    signedIn: false, identityMismatch: true, windows: [], health: { label: 'Credential mismatch', tone: 'crit' } };
+  const html = vm.runInContext('renderRow(' + JSON.stringify(row) + ')', p.context);
+  assert.match(html, /data-act="signin"[^>]*>Sign in again/);
+  assert.match(html, /data-act="recover"[^>]*>Recover from backup/);
+  assert.doesNotMatch(html, /data-act="switch"|data-act="terminal"|data-act="raw"|banked reset/);
+  assert.match(html, /data-drag="original"/);
+  assert.match(html, /aria-keyshortcuts="Alt\+ArrowUp Alt\+ArrowDown"/);
+});
+
+test('recovery messages target the existing account and order messages delegate to the global store', async () => {
+  const moves = [];
+  const store = fakeStore({ sections: [] });
+  store.moveAccount = async (...args) => moves.push(args);
+  const { view, message } = fakeView();
+  await new AccountsWebview(store).resolveWebviewView(view);
+  executed.length = 0;
+  message({ type: 'signin', id: 'original', provider: 'codex' });
+  message({ type: 'recover', id: 'original', provider: 'codex' });
+  await message({ type: 'move', id: 'one', targetId: 'two', after: true });
+  assert.deepEqual(executed.map(call => [call[0], call[1].accountId]), [
+    ['turntrail.signInAccount', 'original'], ['turntrail.recoverAccountLogin', 'original']
+  ]);
+  assert.deepEqual(moves, [['one', 'two', true]]);
+});
+
+function item(id, provider) {
+  return { dataset: { account: id, provider }, classList: { add() {}, remove() {} },
+    getBoundingClientRect: () => ({ top: 0, height: 100 }) };
+}
+
+test('dragging moves cards before/after siblings, with no cross-provider or external drops', async () => {
+  const p = await page();
+  const rows = ['one','two','three'].map(id => ({ id, label:id, provider:'codex', windows:[], health:{} }));
+  const model = { sections: [{ id:'codex', title:'Codex', noun:'subscription', rows,
+    summary: { count:3, ready:0, limits:[] } }] };
+  p.state(model);
+  const first=item('one','codex'), target=item('three','codex'), other=item('claude','claude');
+  const handle={ closest: selector => selector==='[data-drag]' ? handle : first };
+  const transfer={ setData() {}, setDragImage() {} };
+  p.event('dragstart', { target:handle, dataTransfer:transfer });
+  let accepted=false;
+  p.event('dragover', { target:{ closest:()=>other }, dataTransfer:transfer, clientY:90, preventDefault(){accepted=true;} });
+  assert.equal(accepted,false);
+  p.event('drop', { target:{ closest:()=>other }, preventDefault(){throw new Error('Cross-provider drop accepted');} });
+  p.event('drop', { target:{ closest:()=>target }, clientY:90, preventDefault(){} });
+  assert.deepEqual(model.sections[0].rows.map(r=>r.id), ['two','three','one']);
+  const move = JSON.parse(JSON.stringify(p.sent.at(-1)));
+  assert.deepEqual(move, { type:'move', id:'one', targetId:'three', after:true });
+  p.event('dragend', {});
+  const count=p.sent.length;
+  p.event('drop', { target:{closest:()=>first}, preventDefault(){throw new Error('External drop accepted');} });
+  assert.equal(p.sent.length,count);
+});
+
+test('keyboard reordering uses the same persisted move and refreshes the authoritative order on failure', async () => {
+  const p = await page();
+  const rows=['one','two'].map(id=>({id,label:id,provider:'codex',windows:[],health:{}}));
+  const model={sections:[{id:'codex',title:'Codex',noun:'subscription',rows,summary:{count:2,ready:0,limits:[]}}]};
+  p.state(model);
+  const first=item('one','codex'),second=item('two','codex');
+  first.nextElementSibling=second;
+  const handle={ closest: selector => selector==='[data-drag]' ? handle : selector==='[data-account]' ? first : null };
+  p.event('keydown',{target:handle,altKey:true,key:'ArrowDown',preventDefault(){}});
+  assert.deepEqual(model.sections[0].rows.map(r=>r.id),['two','one']);
+  assert.equal(p.sent.at(-1).type,'move');
+  let refreshed=0;
+  const store=new AccountsStore(async()=>({moveAccount:async()=>{throw new Error('Registry changed');}}));
+  store.refresh=async()=>refreshed++;
+  await assert.rejects(()=>store.moveAccount('one','two',true),/Registry changed/);
+  assert.equal(refreshed,1);
 });

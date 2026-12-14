@@ -72,7 +72,7 @@ function conflictingIdentity(left, right) {
 export function identityMismatchError() {
   const error = new Error(
     'Credential identity mismatch: this saved login belongs to a different account. ' +
-    'Turntrail blocked its use without refreshing or replacing it. Recover the original login from a backup; do not remove this account.'
+    'Turntrail blocked its use without refreshing or replacing it. Sign in again to the original account or recover its login from a backup; do not remove this account.'
   );
   error.code = 'ACCOUNT_IDENTITY_MISMATCH';
   return error;
