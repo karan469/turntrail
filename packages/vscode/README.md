@@ -44,6 +44,12 @@ Review the deterministic local handoff before the next agent reads it:
 4. Turntrail imports when needed, snapshots the workspace, writes a handoff, and copies its short
    prompt as a fallback. Managed delivery launches, resumes, or injects into the official CLI.
 
+The prompt names a new chat after the source chat (its own name, or else its latest request) and
+sends the receiving agent to the original sources the handoff may have left out: the ledger's
+session files, attachments behind truncated turns, and the provider's own transcript, including
+what came before a compaction. It asks the agent to search them rather than read them whole, never
+to modify them, and to say in its first reply which ones it read.
+
 The command-palette and Handoff-card workflows remain available. To ingest a session without
 generating a handoff, use **Import** in the Sessions view or **Discover … Sessions** → pick one →
 **Import**.
@@ -51,6 +57,15 @@ generating a handoff, use **Import** in the Sessions view or **Discover … Sess
 The Sessions webview sees opaque row ids rather than native file paths. Preview content comes from
 the normalized project ledger, is limited to 1,000 turns and 2 MiB by default, and says when it was
 clipped. An unreadable individual transcript is skipped and reported without hiding other sessions.
+
+Threads an agent spawned for its subagents (a long Codex task spawns dozens) are folded into a
+**Sub agents** section below the list, so your own chats stay in view. Search and filters apply to
+them too, and each keeps its View, Import, Open CLI and Handoff actions.
+
+A chat the agent has compacted is imported from its **last compaction point**, the view the agent
+itself still holds, so a very long thread imports at the size of its live part. The handoff names
+the native file and the line the import began at, so earlier turns stay reachable there. Turn off
+`turntrail.importFromLastCompaction` to import whole threads.
 
 ## Managed CLI
 
@@ -96,23 +111,32 @@ Sessions list say how many, rather than quietly leaving them out.
 - `Turntrail: Handoff to New / Existing Claude Session`
 - `Turntrail: Handoff to New / Existing Codex Session`
 - `Turntrail: Open Latest Handoff`
-- `Turntrail: Copy Latest Handoff Prompt`
-- `Turntrail: Open Managed CLI Session`
+- `Turntrail: Copy Latest Handoff Prompt` · `Create Handoff` · `Refresh Sessions`
+- `Turntrail: Open Managed CLI Session` / `Focus Managed CLI Session` / `Close Managed CLI Session`
 
 **Accounts** — all of these are also reachable from the panel, which never sends you to a dropdown.
 
 - `Turntrail: Add Account` / `Add Codex Subscription` / `Add Claude Account`
 - `Turntrail: Import Current Login` / `Import Current Codex Login` / `Import Current Claude Login`
+- `Turntrail: Sign In` · `Recover Account Login from Backup` · `Repair Account Login`
 - `Turntrail: Switch Account` · `Undo Account Switch`
-- `Turntrail: Refresh Account Quota` · `Show Raw Response`
+- `Turntrail: Refresh Account Quota` · `Use Codex Banked Reset` · `Show Raw Response`
 - `Turntrail: Open Terminal for Account`
 - `Turntrail: Rename Account` · `Remove Account`
+- `Turntrail: Toggle Background Account Maintenance` · `Run Account Maintenance Now`
+- `Turntrail: Keep Claude Code Chats (Set Retention to 10 Years)`
+
+**Usage**
+
+- `Turntrail: Refresh Usage Statistics`
 
 ## Settings (`turntrail.*`)
 
 | Setting | Default | Effect |
 |---------|---------|--------|
 | `dedupeTurns` | `true` | Collapse consecutive duplicate turns in exports. |
+| `importFromLastCompaction` | `true` | Import a compacted chat from its last compaction point; the handoff names the native file and line for anything earlier. Off imports whole threads. |
+| `subagentTranscripts` | `false` | Splice Claude Code background agents' whole recordings into the import instead of only their final reports. |
 | `toolMaxChars` | `2000` | Truncate long tool outputs (git diffs, listings); `0` disables. |
 | `systemMaxChars` | `800` | Truncate long system turns; `0` disables. |
 | `maxExportChars` | `120000` | Character budget for the transcript. User turns are reserved first, then the most recent turns fill the budget; `0` disables it. |
@@ -126,6 +150,9 @@ Sessions list say how many, rather than quietly leaving them out.
 | `claudeUri` | `vscode://anthropic.claude-code/open` | URI used to open Claude when enabled; only the current editor scheme and known Claude authority/path are accepted. Application-scoped. |
 | `claudeOpenCommand` | `""` | Installed Claude/Anthropic open command. Unavailable, unrelated, destructive, and workspace-supplied ids are rejected. |
 | `codexOpenCommand` | `""` | Installed Codex/OpenAI open command with the same validation. |
+| `accountMaintenance.enabled` | `false` | Opt into background OAuth maintenance and quota reads while the editor is open. |
+| `accountMaintenance.intervalHours` | `5` | Hours between background runs, with timing jitter (1-24). |
+| `usagePrices` | `{}` | Optional US dollars per million tokens by model or prefix ending in `*`, for an estimated cost in Usage Statistics. Turntrail ships no prices. |
 
 Handoffs are kept small deterministically: duplicate turns are collapsed, oversized tool/system output is trimmed (head + tail kept), inline base64 screenshots are stripped, and a total character budget caps the transcript. User and assistant prose is preserved verbatim — there is no AI summarization.
 
@@ -171,7 +198,6 @@ Additional model allowances stay in their own labelled section instead of being 
 ordinary Codex headline. Turntrail labels backend `gpt-reserve` as **Luna Reserve** (the GPT-5.6
 Luna fallback) and names **GPT-5.3-Codex-Spark** explicitly. Unknown future pools keep a readable
 version of OpenAI's supplied name and are described only as a separate allowance.
-
 
 Every account gets its own configuration directory under `~/.turntrail/accounts/` —
 `CODEX_HOME` for Codex, `CLAUDE_CONFIG_DIR` for Claude — so they all stay signed in
@@ -226,6 +252,16 @@ the extension reads it directly. Credentials are written `0600`. **Your existing
 
 macOS keeps Claude credentials in the Keychain rather than a file, so there is nothing to copy or
 adopt there.
+
+Turntrail checks who signed in before saving anything. Signing in to an account that is already
+connected names its existing card and offers **Sign in to existing account** instead of creating a
+second copy; different workspaces under one email stay separate accounts. Codex login runs in a
+temporary directory, so a cancelled or rejected sign-in leaves every existing login unchanged.
+
+To move a Codex login from another machine, bring its `auth.json` over and choose it here (the
+refresh token travels inside that file). Refresh tokens rotate on each renewal, so the two copies
+cannot both stay in use: once either machine renews, the other copy stops working. Stop using it on
+the old machine, or sign in separately on each machine instead.
 
 ### Switching
 
@@ -370,7 +406,7 @@ The handoff flow makes no network calls at all. The optional accounts panel is t
 
 Drive it via command ids under `turntrail.*` (e.g. `turntrail.handoffToClaudeNew`). A handoff produces a markdown file in `.turntrail/exports/` plus a clipboard prompt pointing to it. A companion `turntrail` CLI offers the same flow in the terminal.
 
-**If you received a handoff prompt** (it points at a `.turntrail/exports/*.md` file): read that file first; treat prior turns as historical context, not ground truth; verify current files before editing; preserve the user’s intent; and continue from the latest workspace state. The export’s header reports how many turns were collapsed/truncated so you can judge fidelity.
+**If you received a handoff prompt** (it points at a `.turntrail/exports/*.md` file): read that file first; treat prior turns as historical context, not ground truth; verify current files before editing; preserve the user’s intent; and continue from the latest workspace state. When the handoff omits something, the prompt names the original sources to search: the ledger's session files, its attachments, and the provider's own transcript. Read them in ranges, never whole, and never modify them. The export’s header reports how many turns were collapsed/truncated so you can judge fidelity.
 
 ## Development
 

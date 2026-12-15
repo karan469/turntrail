@@ -26,23 +26,35 @@ Open the command palette and run:
 - `Turntrail: Import Latest Cursor Session`
 - `Turntrail: Open Latest Handoff`
 - `Turntrail: Copy Latest Handoff Prompt`
-- `Turntrail: Open Managed CLI Session`
+- `Turntrail: Create Handoff`
+- `Turntrail: Refresh Sessions`
+- `Turntrail: Open Managed CLI Session` / `Focus Managed CLI Session` / `Close Managed CLI Session`
 
 **Accounts**
 
 - `Turntrail: Add Account` / `Add Codex Subscription` / `Add Claude Account`
 - `Turntrail: Import Current Login` / `Import Current Codex Login` / `Import Current Claude Login`
+- `Turntrail: Sign In`
+- `Turntrail: Recover Account Login from Backup`
+- `Turntrail: Repair Account Login`
 - `Turntrail: Switch Account`
 - `Turntrail: Undo Account Switch`
 - `Turntrail: Refresh Account Quota`
+- `Turntrail: Use Codex Banked Reset`
 - `Turntrail: Open Terminal for Account`
 - `Turntrail: Rename Account`
 - `Turntrail: Remove Account`
 - `Turntrail: Show Raw Response`
 - `Turntrail: Toggle Background Account Maintenance`
+- `Turntrail: Run Account Maintenance Now`
+- `Turntrail: Keep Claude Code Chats (Set Retention to 10 Years)`
 
 Everything in the accounts group is also reachable from the panel, which never hands you off to a
 dropdown: confirmations and renames happen inline in the card you clicked.
+
+**Usage**
+
+- `Turntrail: Refresh Usage Statistics`
 
 ## The Sessions Panel
 
@@ -335,21 +347,29 @@ checked once per file and remembered by size and date. On Linux the running exec
 until their window is reloaded or the Codex app restarts; Claude Code should pick up the new login
 by itself.
 
-If an older build without that guard is running, or one Turntrail cannot read, Turntrail lists those
-processes and offers two options. **Option 1** ends only them and switches at once, interrupting
-whatever they were doing. **Option 2** waits up to 15 minutes for you to close them and then switches
-by itself, reopening the initiating workspace if you closed that window. Updating the agent removes
-the need for either. A queued request never contains credentials.
+If a running client has no guard Turntrail can verify, or the switch needs a renewal that requires
+every client stopped, Turntrail lists the blockers and offers two choices.
+**Stop Codex & ChatGPT and switch** ends every detected Codex CLI and IDE service and the Codex
+desktop app, including its `ChatGPT.exe` host so it cannot respawn them, then switches; active
+tasks in them are interrupted. Editors and unrelated ChatGPT installations stay open.
+**Wait for me to close them** leaves your work running and queues the switch for up to 15 minutes,
+reopening the initiating workspace if you closed that window. Nothing is stopped without that
+explicit choice, and a queued request never contains credentials. Claude gets the same dialog
+(**Stop Claude and switch**), scoped to its own processes.
 
 Ignoring an unguarded client is unsafe: a `codex.exe app-server` or `claude` without the guard can
-retain the old account in memory and refresh its persisted token later. The helper behind Option 2
-waits only for those clients, requires three consecutive quiet polls, and runs the same guarded
-switch. A timeout, a restarted provider, or a failed account validation leaves the live credential
-unchanged.
+retain the old account in memory and refresh its persisted token later. The waiting helper waits for
+those clients, or for every client of the provider when the switch needs a renewal, requires three
+consecutive quiet polls, and runs the same guarded switch. A timeout, a restarted provider, or a
+failed account validation leaves the live credential unchanged.
 
-Codex activation validates an OAuth account by rotating its refresh token before installing it,
-even if the access-token JWT has not reached its local expiry. This catches credentials revoked by
-OpenAI or renewed elsewhere. A usage-endpoint `401` is shown as needing repair, with a **Repair
+Codex activation verifies an OAuth account with OpenAI before installing it, because a login can be
+revoked or renewed elsewhere while its access-token JWT has not reached its local expiry. While
+guarded Codex clients are running, a still-valid access token is checked against the usage endpoint
+without spending the refresh token. When no client is running, Turntrail renews the incoming login
+instead. An expired or rejected access token needs that renewal, so every client must stop first:
+a write-back guard is not a lock. A passing access-token check does not guarantee that OpenAI will
+accept the next renewal. A usage-endpoint `401` is shown as needing repair, with a **Repair
 login** button. It runs the one renewal maintenance would, for that account only, through the same
 per-account lock and renewal log. The renewal either brings the login back or turns the card into
 **Sign in again** with the reason. If Codex or Claude is running and using that login, Repair login leaves

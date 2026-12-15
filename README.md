@@ -120,7 +120,9 @@ Set `turntrail.alwaysUseLatestSession` to skip the question and always take the 
 Open the Turntrail activity-bar icon and use **Sessions** to see Claude, Codex, Gemini, and Cursor
 conversations together. Search or filter the list, then import, preview, or hand off the exact
 session you want. The default workspace scope hides unrelated conversations; switch to
-**Everywhere** when you deliberately need another project.
+**Everywhere** when you deliberately need another project. Threads an agent spawned for its
+subagents (a long Codex task spawns dozens) are folded into a **Sub agents** section below the list,
+so your own chats stay in view; open it when you need one.
 
 For a direct handoff, choose Claude or Codex and new or existing beside the session. Turntrail
 imports that session when needed, snapshots the workspace, and writes the handoff. Choose
@@ -132,6 +134,13 @@ available for the latest-session workflow:
 2. It imports the latest session from the *other* tool, snapshots the workspace, and writes the handoff.
 3. A short prompt is **copied to your clipboard** (the notification tells you the word count).
 4. Paste it into the target agent.
+
+The prompt points at the handoff file and, for a new chat, says what to name it: the name the
+source agent gave its chat, or else its most recent request, shortened. It also tells the receiving
+agent where the original sources are (the ledger's session files, any attachment a truncated turn
+refers to, and the provider's own transcript, including what came before a compaction), to search
+and read them in ranges rather than whole, never to modify them, and to say in its first reply
+which ones it read.
 
 ---
 
@@ -159,8 +168,8 @@ JSONL sources are streamed rather than loaded as one string. Discovery and impor
 |---------|---------|
 | `init` | Create the `.turntrail/` ledger. |
 | `import --provider <name> [--surface <name>] <file>` | Import a JSON / JSONL / Markdown / text transcript. |
-| `discover --provider claude\|codex\|gemini\|cursor [--all]` | List native sessions for this workspace. |
-| `import-native --provider claude\|codex\|gemini\|cursor [--last\|--session <id>]` | Import a native agent session. |
+| `discover --provider claude\|codex\|gemini\|cursor [--all] [--include-subagents]` | List native sessions for this workspace; subagent recordings only when asked. |
+| `import-native --provider claude\|codex\|gemini\|cursor [--last\|--session <id>] [--whole-thread] [--subagent-transcripts] [--force]` | Import a native agent session. A compacted chat starts at its last compaction point unless `--whole-thread`; `--force` re-reads an unchanged file. |
 | `run claude\|codex\|gemini\|cursor [-- <native args>]` | Launch the agent and import the session it changed. |
 | `snapshot` | Capture a git + file-metadata workspace snapshot. |
 | `export --to <target> [options]` | Generate a handoff markdown file. |
@@ -170,6 +179,7 @@ JSONL sources are streamed rather than loaded as one string. Discovery and impor
 | `account add <label> [--import]` | Register a subscription; `--import` adopts your current login. |
 | `account use <id>` | Make a subscription the machine default for the official CLI. |
 | `account remove <id> [--purge]` | Forget a subscription; `--purge` deletes managed credentials and its live default login when active. |
+| `account maintain [--json]` | Renew due logins and refresh quota for every managed account, for an OS scheduler. |
 
 > **The `account` commands are Codex-only.** Claude accounts are managed from the VS Code panel;
 > the CLI's `--provider claude` flag reads Codex paths and will misreport them. See
@@ -217,6 +227,8 @@ history, and work never falls between two handoffs aimed at the same agent.
 | Ledger | Counts, plus exactly what was collapsed, truncated, dropped for budget, or removed as handoff plumbing. |
 | Latest Workspace Snapshot | Branch, HEAD, remote, top-level entries, `git status`, the uncommitted diff, and a `git log -1` check so the receiver can tell whether the workspace moved on. |
 | Transcript Turns | The budgeted transcript, newest activity prioritized, user turns reserved first. |
+| Turntrail Ledger Session Files | Every session file in the ledger with its provider and turn count, for turns the transcript omitted or collapsed. |
+| Original Native Transcripts | The provider's own file for each included session, read-only, with the line a compaction import began at, for anything earlier. |
 
 ---
 
@@ -227,13 +239,19 @@ command-palette entries. Sessions provides one searchable index across native an
 Claude, Codex, Gemini, and Cursor conversations. Its previews are bounded and generated from the
 normalized local ledger; native transcript paths are not sent into the webview.
 
-**Commands** (Command Palette → “Turntrail: …”): Discover / Import Latest (Claude·Codex), Handoff to New/Existing (Claude·Codex), Open Latest Handoff, Copy Latest Handoff Prompt, Add / Import Account, Switch Account, Refresh Account Quota, Rename Account, Remove Account, Show Raw Response.
+**Commands** (Command Palette → “Turntrail: …”):
+
+- **Sessions and handoffs:** Discover / Import Latest (Claude·Codex·Gemini·Cursor), Handoff to New/Existing (Claude·Codex), Create Handoff, Open Latest Handoff, Copy Latest Handoff Prompt, Refresh Sessions, Open / Focus / Close Managed CLI Session.
+- **Accounts:** Add / Import Account (either provider, or Claude·Codex directly), Sign In, Recover Account Login from Backup, Repair Account Login, Switch Account, Undo Account Switch, Open Terminal for Account, Refresh Account Quota, Use Codex Banked Reset, Rename Account, Remove Account, Show Raw Response.
+- **Maintenance and usage:** Toggle Background Account Maintenance, Run Account Maintenance Now, Keep Claude Code Chats (Set Retention to 10 Years), Refresh Usage Statistics.
 
 **Settings** (`turntrail.*`):
 
 | Setting | Default | Effect |
 |---------|---------|--------|
 | `dedupeTurns` | `true` | Collapse consecutive duplicate turns. |
+| `importFromLastCompaction` | `true` | Import a compacted chat from its last compaction point; the handoff names the native file and line for anything earlier. Off imports whole threads. |
+| `subagentTranscripts` | `false` | Splice Claude Code background agents' whole recordings into the import instead of only their final reports. |
 | `toolMaxChars` | `2000` | Truncate long tool outputs (0 = off). |
 | `systemMaxChars` | `800` | Truncate long system turns (0 = off). |
 | `maxExportChars` | `120000` | Character budget for the transcript (0 = off). User turns are reserved first, then the most recent turns fill the budget. |
@@ -362,6 +380,16 @@ a file, so the adopt and paste methods have nothing to read there.
 For both agents, choosing a file rather than pasting keeps the credential out of the panel entirely.
 Credentials are written `0600`, and secrets go to stdin, never argv.
 
+Turntrail checks who signed in before saving anything. Signing in to an account that is already
+connected names its existing card and offers **Sign in to existing account** instead of creating a
+second copy; different workspaces under one email stay separate accounts. Codex login runs in a
+temporary directory, so a cancelled or rejected sign-in leaves every existing login unchanged.
+
+To move a Codex login from another machine, bring its `auth.json` over and choose it here (the
+refresh token travels inside that file). Refresh tokens rotate on each renewal, so the two copies
+cannot both stay in use: once either machine renews, the other copy stops working. Stop using it on
+the old machine, or sign in separately on each machine instead.
+
 ### Quota
 
 Readings come from the same usage endpoints the official clients use, cached five minutes per
@@ -384,6 +412,7 @@ Codex meters instead of mixing them into the account headline. `gpt-reserve` is 
 Reserve**, the GPT-5.6 Luna fallback allowance; GPT-5.3-Codex-Spark is labelled by name and shown as
 its own real-time-model allowance. Unknown future pools retain a readable version of the provider's
 name and are described only as a separate allowance.
+
 Access tokens expire, and each official client normally renews only the account it is currently
 using. A quota read renews an inactive OAuth account only when its access-token expiry says renewal
 is due. While Claude is running, the official client owns its rotating refresh token and Turntrail
@@ -472,20 +501,24 @@ checked once per file and remembered by size and date. On Linux the running exec
 until their window is reloaded or the Codex app restarts; Claude Code should pick up the new login
 by itself.
 
-If an older build without that guard is running, or one Turntrail cannot read, Turntrail lists those
-processes and offers two options. **Option 1** ends only them and switches at once, interrupting
-whatever they were doing. **Option 2** waits up to 15 minutes for you to close them and then switches
-by itself, reopening the initiating workspace if you closed that window. Updating the agent removes
-the need for either. A queued request never contains credentials. The credential path is
-machine-wide across compatible editors, CLI sessions, and desktop clients.
+Before installing a Codex OAuth account, Turntrail verifies the incoming login with OpenAI, because
+a login can be revoked server-side while its access token still looks unexpired locally. While
+guarded Codex clients are running, a still-valid access token is checked against the usage endpoint
+without spending its refresh token. When no Codex client is running, Turntrail renews the incoming
+login instead. An expired or rejected access token can only be renewed with every client stopped,
+guarded ones included: their write-back guard does not serialize refresh requests with Turntrail.
+A rejected or unreachable verification leaves the current Codex login unchanged and does not report
+success. A passing access-token check does not guarantee that OpenAI will accept the next renewal.
 
-Before installing a Codex OAuth account, Turntrail renews its saved refresh token even when the
-access-token JWT still claims to be unexpired. This verifies the login with OpenAI and catches
-server-side revocation before the live `auth.json` is replaced. A rejected or
-unreachable verification leaves the current Codex login unchanged and does not report success.
-Token rotation requires all clients of that provider to be stopped, including guarded builds:
-their write-back guard does not serialize refresh requests with Turntrail. An idle account's due
-renewal is deferred while provider clients are running; this can also block a verified OAuth switch.
+If a running client has no guard Turntrail can verify, or a renewal needs every client stopped,
+Turntrail lists the blockers and offers two choices. **Stop Codex & ChatGPT and switch** ends every
+detected Codex CLI and IDE service and the Codex desktop app, including its `ChatGPT.exe` host so it
+cannot respawn them, then switches; active tasks in them are interrupted. Editors and unrelated
+ChatGPT installations stay open. **Wait for me to close them** leaves your work running and queues
+the switch for up to 15 minutes, reopening the initiating workspace if you closed that window.
+Nothing is stopped without that explicit choice. Claude gets the same dialog
+(**Stop Claude and switch**), scoped to its own processes. The credential path is machine-wide
+across compatible editors, CLI sessions, and desktop clients.
 
 The queued request expires after 15 minutes and contains only an account id, bounded process
 metadata, and the editor path needed for relaunch — never credentials. If the provider restarts
@@ -506,8 +539,6 @@ session.
 
 **Switching is manual and deliberate.** Turntrail shows you what each account has left and lets
 you choose; it does not silently fail over when one runs out.
-
----
 
 ---
 
@@ -550,6 +581,7 @@ you choose; it does not silently fail over when one runs out.
 3. **Verify current files** before acting on any claim in the transcript.
 4. **Preserve the user’s stated intent and decisions** unless new evidence contradicts them.
 5. Continue from the **latest workspace state**, not from where the transcript appears to stop.
+6. For anything the handoff omitted, **search the original sources** the prompt names (the ledger's session files, its attachments, and the provider's own transcript), reading in line ranges and never modifying them.
 
 The export’s ledger header lists how many turns were collapsed or truncated, so you can gauge fidelity at a glance.
 
@@ -558,7 +590,7 @@ The export’s ledger header lists how many turns were collapsed or truncated, s
 ## Roadmap
 
 Claude accounts in the CLI · native Codex OAuth without a CLI dependency · optional worktrees per session · agent status hooks and notifications ·
-context/token/cost measurements · more native adapters · MCP server exposing the ledger · encrypted
+more native adapters · MCP server exposing the ledger · encrypted
 team synchronization · cross-session conflict detection.
 
 ## Contributing
