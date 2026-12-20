@@ -78,6 +78,7 @@
     "onCommand:turntrail.importClaudeAccount",
     "onCommand:turntrail.signInAccount",
     "onCommand:turntrail.recoverAccountLogin",
+    "onCommand:turntrail.moveAccountLogin",
     "onCommand:turntrail.openAccountTerminal",
     "onCommand:turntrail.renameAccount",
     "onCommand:turntrail.forgetAccount",
@@ -115,6 +116,7 @@
     "onCommand:contextBridge.importClaudeAccount",
     "onCommand:contextBridge.signInAccount",
     "onCommand:contextBridge.recoverAccountLogin",
+    "onCommand:contextBridge.moveAccountLogin",
     "onCommand:contextBridge.openAccountTerminal",
     "onCommand:contextBridge.renameAccount",
     "onCommand:contextBridge.forgetAccount",
@@ -204,6 +206,11 @@
         "command": "turntrail.recoverAccountLogin",
         "title": "Turntrail: Recover Account Login from Backup",
         "icon": "$(history)"
+      },
+      {
+        "command": "turntrail.moveAccountLogin",
+        "title": "Turntrail: Move Codex Login to Another Device",
+        "icon": "$(export)"
       },
       {
         "command": "turntrail.refreshAccountQuota",

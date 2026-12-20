@@ -242,7 +242,7 @@ normalized local ledger; native transcript paths are not sent into the webview.
 **Commands** (Command Palette → “Turntrail: …”):
 
 - **Sessions and handoffs:** Discover / Import Latest (Claude·Codex·Gemini·Cursor), Handoff to New/Existing (Claude·Codex), Create Handoff, Open Latest Handoff, Copy Latest Handoff Prompt, Refresh Sessions, Open / Focus / Close Managed CLI Session.
-- **Accounts:** Add / Import Account (either provider, or Claude·Codex directly), Sign In, Recover Account Login from Backup, Repair Account Login, Switch Account, Undo Account Switch, Open Terminal for Account, Refresh Account Quota, Use Codex Banked Reset, Rename Account, Remove Account, Show Raw Response.
+- **Accounts:** Add / Import Account (either provider, or Claude·Codex directly), Sign In, Recover Account Login from Backup, Repair Account Login, Move Codex Login to Another Device, Switch Account, Undo Account Switch, Open Terminal for Account, Refresh Account Quota, Use Codex Banked Reset, Rename Account, Remove Account, Show Raw Response.
 - **Maintenance and usage:** Toggle Background Account Maintenance, Run Account Maintenance Now, Keep Claude Code Chats (Set Retention to 10 Years), Refresh Usage Statistics.
 
 **Settings** (`turntrail.*`):
@@ -391,10 +391,24 @@ connected names its existing card and offers **Sign in to existing account** ins
 second copy; different workspaces under one email stay separate accounts. Codex login runs in a
 temporary directory, so a cancelled or rejected sign-in leaves every existing login unchanged.
 
-To move a Codex login from another machine, bring its `auth.json` over and choose it here (the
-refresh token travels inside that file). Refresh tokens rotate on each renewal, so the two copies
-cannot both stay in use: once either machine renews, the other copy stops working. Stop using it on
-the old machine, or sign in separately on each machine instead.
+**One login cannot stay in use on two machines.** The refresh token inside `auth.json` is spent by
+every renewal, so once either machine renews, the other copy is stale, and renewing a stale copy can
+make OpenAI end the login on both. To use one account on two machines, sign in separately on each.
+To hand a Codex login over, use **Move** on its card: Turntrail renews it first when no Codex client
+is running, saves its `auth.json` for you to copy, and deletes its own copy so nothing on this
+machine renews it again. On the other machine, choose the file with **Paste an existing login**. The
+card then says **Moved** and offers only a new sign-in; its backups are not restored, since they hold
+the login the other machine now renews. Codex must not be signed in as that account here, and a
+Codex terminal open for it must be closed first.
+
+Turntrail also refuses to save a copy of a login older than a renewal it made itself, whether pasted
+or recovered from a backup, because that copy's refresh token is already spent. It cannot see
+renewals made by Codex itself or on another machine.
+
+Each Codex card shows one quiet line: when the login was last renewed, when its access token
+expires, and whether Codex renews it (the account Codex is using) or from when Turntrail will
+(any other account, while no Codex client is running). OpenAI publishes no lifetime for the refresh
+token, so none is shown.
 
 ### Quota
 

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ensureDir, pathExists, readJson, writeJson } from '../fs-utils.js';
 import { accountDir, getAccount, updateAccount } from './store.js';
-import { codexHome, ensureCodexAccessToken, readCodexAuth } from './codex.js';
+import { CODEX_PROACTIVE_REFRESH_MS, codexHome, ensureCodexAccessToken, readCodexAuth } from './codex.js';
 import { claudeHome, defaultClaudeHome, ensureClaudeAccessToken, isActiveClaudeAccount, readClaudeAuth } from './claude.js';
 import { assertManagedCredentialIdentity, assertSameCredentialIdentity, credentialIdentity } from './credential-safety.js';
 import { listAgentProcesses, matchingAgentProcesses } from './processes.js';
@@ -28,11 +28,8 @@ export const CLAUDE_USAGE_URL = PROVIDER_CONTRACTS.claude.usage.url;
 // old is still a good basis for choosing an account.
 export const DEFAULT_QUOTA_TTL_MS = 5 * 60 * 1000;
 
-// How long before a Codex access token expires to renew it proactively during a
-// usage check. OpenAI does not publish a fixed refresh-token lifetime, so this
-// is based on the access token's own JWT expiry rather than an assumed login
-// lifetime. The active account remains owned by the official Codex process.
-export const CODEX_PROACTIVE_REFRESH_MS = 3 * 24 * 60 * 60 * 1000;
+// Defined beside the Codex login code, which also reports it on each card.
+export { CODEX_PROACTIVE_REFRESH_MS };
 
 export function quotaCachePath(accountId, options = {}) {
   return path.join(accountDir(accountId, options), 'quota.json');

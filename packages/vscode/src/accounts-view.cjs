@@ -195,7 +195,7 @@ class AccountsStore {
   // two can never disagree about which subscription is in use.
   async viewModel() {
     const api = await this.core();
-    const { resumesAt } = api;
+    const { resumesAt, codexLoginTimeline } = api;
 
     const sections = [];
     for (const provider of PROVIDERS) {
@@ -218,7 +218,12 @@ class AccountsStore {
         })]))
       );
 
-      const rows = accounts.map((account) => this.row(account, provider, signedIn, resumesAt));
+      // When each Codex login was renewed and when its access token lapses.
+      // A local file read; nothing is sent.
+      const timelines = new Map(provider.id === 'codex' && typeof codexLoginTimeline === 'function'
+        ? await Promise.all(accounts.map(async (item) => [item.id, await codexLoginTimeline(item.id).catch(() => undefined)]))
+        : []);
+      const rows = accounts.map((account) => this.row(account, provider, signedIn, resumesAt, timelines));
       const recommended = recommendAccount(rows);
       const presentedRows = rows.map((row) => ({ ...row, recommended: row.id === recommended?.id }));
       const section = { ...provider, rows: presentedRows, summary: summarizeAccounts(presentedRows) };
@@ -247,7 +252,7 @@ class AccountsStore {
     }
   }
 
-  row(account, provider, signedIn, resumesAt) {
+  row(account, provider, signedIn, resumesAt, timelines = new Map()) {
     const usage = this.usage.get(account.id);
     const requiresSignIn = usage?.requiresSignIn === true;
     const requiresRevalidation = usage?.requiresRevalidation === true;
@@ -271,6 +276,8 @@ class AccountsStore {
       active: !identityMismatch && account.id === this.activeIds[provider.id],
       needsActivation,
       signedIn: signedIn.get(account.id) === true && !hasAuthenticationIssue,
+      login: signedIn.get(account.id) === true && !hasAuthenticationIssue ? timelines.get(account.id) : undefined,
+      movedAt: signedIn.get(account.id) === true ? undefined : account.movedAt,
       requiresSignIn,
       requiresRevalidation,
       identityMismatch,
@@ -367,6 +374,7 @@ function summarizeAccounts(rows) {
     stale: 0,
     signIn: 0,
     blocked: 0,
+    moved: 0,
     unknown: 0,
     limits: summarizeLimitFamilies(rows)
   };
@@ -377,6 +385,7 @@ function summarizeAccounts(rows) {
     else if (health === 'usage-stale') summary.stale++;
     else if (health === 'needs-sign-in' || health === 'needs-repair') summary.signIn++;
     else if (health === 'limit-reached' || health === 'subscription-unavailable') summary.blocked++;
+    else if (health === 'moved') summary.moved++;
     else summary.unknown++;
   }
 
@@ -453,6 +462,7 @@ class AccountsWebview {
         switch: 'turntrail.switchAccount',
         signin: 'turntrail.signInAccount',
         recover: 'turntrail.recoverAccountLogin',
+        moveLogin: 'turntrail.moveAccountLogin',
         terminal: 'turntrail.openAccountTerminal',
         raw: 'turntrail.showRawUsage',
         forget: 'turntrail.forgetAccount',
@@ -709,6 +719,7 @@ function html(webview) {
     border: 1px solid color-mix(in srgb, var(--vscode-charts-green) 45%, transparent);
     border-radius: 4px; padding: 1px 4px;
   }
+  .login { margin-top: 3px; color: var(--dim); font-size: 0.8em; opacity: 0.85; }
   .health { font-weight: 600; }
   .health.warn { color: var(--vscode-charts-yellow); }
   .health.crit { color: var(--vscode-charts-red); }
@@ -879,6 +890,33 @@ function expires(iso) {
   if (hours < 48) return 'expires in ' + hours + 'h';
   return 'expires in ' + Math.round(hours / 24) + 'd';
 }
+// A date close enough to now to need the hour gets the hour; anything else, the day.
+function when(iso) {
+  const at = Date.parse(iso || '');
+  if (!isFinite(at)) return '';
+  const date = new Date(at);
+  return Math.abs(at - Date.now()) < 20 * 3600000
+    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+// One quiet line: when the login was last renewed, when its access token
+// lapses, and who renews it next. The refresh token has no published lifetime,
+// so the line never claims one; the tooltip says why.
+function loginLine(row) {
+  const login = row.login;
+  if (!login || (!login.renewedAt && !login.expiresAt)) return '';
+  const now = Date.now();
+  const parts = [];
+  if (login.renewedAt) parts.push('Renewed ' + when(login.renewedAt));
+  const expiresAt = Date.parse(login.expiresAt || '');
+  if (isFinite(expiresAt)) parts.push((expiresAt > now ? 'valid to ' : 'expired ') + when(login.expiresAt));
+  if (row.active) parts.push('Codex renews it');
+  else if (Date.parse(login.renewsAfter || '') > now) parts.push('Turntrail renews after ' + when(login.renewsAfter));
+  else if (isFinite(expiresAt)) parts.push('renewal due');
+  const title = 'The access token sets these dates. The refresh token has no published lifetime, and every renewal replaces it, ' +
+    'on this machine or any other holding the same login. Turntrail renews an idle login only while no Codex client is running.';
+  return '<div class="login" title="' + esc(title) + '">' + esc(parts.join(' · ')) + '</div>';
+}
 function level(row) {
   if (row.limitReached || (typeof row.remaining === 'number' && row.remaining <= 5)) return 'crit';
   if (typeof row.remaining === 'number' && row.remaining <= 20) return 'warn';
@@ -958,6 +996,7 @@ function renderRow(row) {
       : 'Claude denied access to subscription usage (USAGE_PERMISSION_DENIED)';
   }
   else if (row.requiresRevalidation) status = row.active ? 'Selected login needs repair' : 'Login needs repair';
+  else if (row.movedAt && !row.signedIn) status = 'to another device · ' + when(row.movedAt);
   else if (!row.signedIn) status = row.active ? 'Selected login needs sign-in' : 'Not signed in';
   else if (row.renewingLogin) status = 'Waiting for Claude Code to renew this login';
   else if (row.error) status = esc(row.error);
@@ -988,6 +1027,8 @@ function renderRow(row) {
   // Copilot cards have no switch, terminal, backup or stored credential: the
   // editor's GitHub sign-in owns that login.
   const canSwitch = row.switchable !== false;
+  // Only a renewable Codex login moves, and never the one Codex is using here.
+  const canMove = row.provider === 'codex' && row.signedIn && !row.active && Boolean(row.login);
 
   const act = (action, text, cls) =>
     '<button class="' + (cls || '') + '" data-act="' + action + '" data-id="' + id +
@@ -1026,6 +1067,7 @@ function renderRow(row) {
       (row.active ? '<span class="badge' + (state === 'crit' ? ' crit' : '') + '">' +
         (row.signedIn && !row.needsActivation ? 'In use' : 'Selected') + '</span>' : '') +
     '</div>' +
+    loginLine(row) +
     '<div class="actions">' +
       // A rejected access token may only need renewing; a refused refresh
       // token needs a new sign-in.
@@ -1038,12 +1080,22 @@ function renderRow(row) {
             : row.needsActivation
             ? act('switch', 'Update ' + (row.provider === 'claude' ? 'Claude' : 'Codex') + ' login', 'primary')
             : (row.active || !row.signedIn ? '' : act('switch', 'Use this', 'primary')))) +
-      (row.identityMismatch || authenticationFailure || row.signedIn ? '' : act('signin', 'Sign in', 'primary')) +
-      (canSwitch && (row.identityMismatch || authenticationFailure || !row.signedIn) ? act('recover', 'Recover from backup') : '') +
+      (row.identityMismatch || authenticationFailure || row.signedIn ? ''
+        : act('signin', row.movedAt ? 'Sign in again' : 'Sign in', 'primary')) +
+      // A moved login's backups are the login the other device now renews.
+      (canSwitch && !row.movedAt && (row.identityMismatch || authenticationFailure || !row.signedIn) ? act('recover', 'Recover from backup') : '') +
       (canSwitch && row.signedIn ? act('terminal', 'Terminal') : '') +
       (row.signedIn ? act('raw', 'Raw Response') : '') +
+      (canMove ? '<button data-ask="move-' + id + '" title="Move this login to another device">Move</button>' : '') +
       '<button data-ask="' + id + '">Remove</button>' +
     '</div>' +
+    (canMove
+      ? '<div class="confirm" id="confirm-move-' + id + '" hidden>' +
+          '<span>Move this login to another device? Turntrail saves its auth.json for you to copy, then stops using it here.</span>' +
+          act('moveLogin', 'Save auth.json…', 'primary') +
+          '<button data-cancel="move-' + id + '">Cancel</button>' +
+        '</div>'
+      : '') +
     '<div class="confirm" id="confirm-' + id + '" hidden>' +
       '<span>Remove this account?</span>' +
       act('forget', 'Forget') +
@@ -1105,6 +1157,7 @@ function renderReadiness(summary) {
   if (summary.signIn) statuses.push('<span class="crit">' + summary.signIn + ' sign-in required</span>');
   if (summary.stale) statuses.push('<span class="warn">' + summary.stale + ' stale</span>');
   if (summary.blocked) statuses.push('<span class="crit">' + summary.blocked + ' blocked</span>');
+  if (summary.moved) statuses.push('<span>' + summary.moved + ' moved</span>');
   if (summary.unknown) statuses.push('<span>' + summary.unknown + ' unknown</span>');
   if (statuses.length === 0) statuses.push('<span>All connected accounts are ready</span>');
   return '<div class="summary-status">' + statuses.join('') + '</div>';

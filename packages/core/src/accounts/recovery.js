@@ -12,6 +12,11 @@ import { clearQuotaCache } from './quota.js';
 export async function recoverAccountCredential(accountId, file, options = {}) {
   const account = await getAccount(accountId, options);
   if (!account || !['codex', 'claude'].includes(account.provider)) throw new Error('Choose an existing Codex or Claude account.');
+  // A backup of a moved login is the same login the other machine now renews.
+  if (account.movedAt) {
+    throw new Error('This login was moved to another device. Restoring a backup here would put the same login on two machines, and one would strand the other. ' +
+      'Bring the current auth.json from that device with "Paste an existing login" after closing Codex there, or sign in again.');
+  }
   return withCredentialTransaction(account.provider, async () => {
     options.signal?.throwIfAborted();
     if ((await fs.stat(file)).size > 1024 * 1024) throw new Error('This file is too large to be a credential backup. Choose the individual login JSON file.');
