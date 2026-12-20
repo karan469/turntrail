@@ -39,10 +39,16 @@ async function smokeAndSeed(hooks) {
     'turntrail.closeManagedSession',
     'turntrail.copyLatestHandoffPrompt',
     'turntrail.openLatestHandoff',
-    'turntrail.createHandoff'
+    'turntrail.createHandoff',
+    'turntrail.addCopilotAccount'
   ]) {
     assert.equal(commands.includes(command), true, `${command} must be registered`);
   }
+
+  const copilot = await hooks.copilotProbe();
+  assert.deepEqual(copilot.sections, ['codex', 'claude', 'copilot']);
+  assert.equal(copilot.hasGetAccounts, true, 'the minimum supported editor must expose authentication.getAccounts');
+  assert.equal(copilot.editorAccounts, 0, 'an isolated profile has no GitHub accounts');
 
   await vscode.commands.executeCommand('workbench.view.extension.turntrail');
   await vscode.commands.executeCommand('turntrailAccounts.focus');

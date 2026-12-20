@@ -26,6 +26,14 @@ const contracts = {
       profileUrl: 'https://api.anthropic.com/api/oauth/profile'
     },
     usage: { url: 'https://api.anthropic.com/api/oauth/usage', schema: 'claude-usage-v1' }
+  },
+  // Copilot has no credential of its own here: the editor's built-in GitHub
+  // sign-in owns it, and the token is borrowed per request, never stored.
+  copilot: {
+    version: 'copilot-observed-v1',
+    stability: 'observed-private',
+    credentials: { source: 'editor-github-authentication', scopes: ['user:email'] },
+    usage: { url: 'https://api.github.com/copilot_internal/user', schema: 'copilot-user-v1' }
   }
 };
 
@@ -39,7 +47,7 @@ function deepFreeze(value) {
 
 export const PROVIDER_CONTRACTS = deepFreeze(contracts);
 
-const PROVIDER_LABELS = { codex: 'Codex', claude: 'Claude' };
+const PROVIDER_LABELS = { codex: 'Codex', claude: 'Claude', copilot: 'GitHub Copilot' };
 
 export class ProviderContractError extends Error {
   constructor(provider, operation) {

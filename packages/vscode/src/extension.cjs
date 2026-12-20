@@ -6,6 +6,7 @@ const { safeAgentCommand, safeClaudeUri } = require('./security.cjs');
 const { AccountMaintenanceScheduler, shouldOfferAccountMaintenance } = require('./account-maintenance.cjs');
 const { readRawUsage } = require('./raw-usage.cjs');
 const { AccountsStore, AccountsWebview } = require('./accounts-view.cjs');
+const { CopilotAccounts } = require('./copilot-accounts.cjs');
 const { SessionsStore, SessionsWebview } = require('./sessions-view.cjs');
 const { ManagedTerminalStore } = require('./managed-terminals.cjs');
 const { handoffForRoot } = require('./handoff-state.cjs');
@@ -24,6 +25,7 @@ const {
 } = require('./switch-restart.cjs');
 
 let accountsProvider;
+let copilotAccounts;
 let accountStatus;
 let loginPanel;
 let accountsWebview;
@@ -41,7 +43,8 @@ let statusShown;
 let statusTimer;
 
 async function activateExtension(context) {
-  accountsProvider = new AccountsStore(core);
+  copilotAccounts = new CopilotAccounts(core);
+  accountsProvider = new AccountsStore(core, { copilot: copilotAccounts });
   accountsWebview = new AccountsWebview(accountsProvider, {
     maintenance: () => {
       const config = accountMaintenanceConfig();
@@ -60,7 +63,10 @@ async function activateExtension(context) {
     },
     getLimits: async () => {
       const api = await core();
-      return projectLimits(await accountsProvider.accounts(), accountsProvider.usage, api.projectLimitWindow);
+      // Pace projections compare agent transcripts with quota; Copilot has
+      // neither transcripts here nor a hard stop when overage is allowed.
+      const accounts = (await accountsProvider.accounts()).filter((account) => account.provider !== 'copilot');
+      return projectLimits(accounts, accountsProvider.usage, api.projectLimitWindow);
     }
   });
   usageWebview = new UsageWebview(usageStore);
@@ -112,6 +118,7 @@ async function activateExtension(context) {
     ...compatibleCommands('addClaudeAccount', () => addAccount({ provider: 'claude' })),
     ...compatibleCommands('importCodexAccount', () => importAccount({ provider: 'codex' })),
     ...compatibleCommands('importClaudeAccount', () => importAccount({ provider: 'claude' })),
+    ...compatibleCommands('addCopilotAccount', () => addAccount({ provider: 'copilot' })),
     ...compatibleCommands('signInAccount', (item) => signInAccount(item)),
     ...compatibleCommands('recoverAccountLogin', (item) => recoverAccountLogin(item)),
     ...compatibleCommands('moveAccountLogin', (item) => moveAccountLogin(item)),
@@ -212,8 +219,10 @@ async function accountSessionDiscoveryOptions() {
 // on a single click and offers an undo afterwards instead of a confirmation
 // prompt beforehand.
 async function switchAccount(item) {
+  if (item?.provider === 'copilot') return explainCopilotSwitch();
   const account = await resolveAccount(item, { excludeActive: true });
   if (!account) return;
+  if (account.provider === 'copilot') return explainCopilotSwitch();
 
   const api = await core();
   let switched;
@@ -341,7 +350,17 @@ function switchResultsDirectory() {
 }
 
 function agentName(provider) {
+  if (provider === 'copilot') return 'GitHub Copilot';
   return provider === 'claude' ? 'Claude Code' : 'Codex';
+}
+
+// Copilot reads only the GitHub account picked in the editor's Accounts menu,
+// so that menu - not Turntrail - is where its account is switched.
+async function explainCopilotSwitch() {
+  await vscode.window.showInformationMessage(
+    'Turntrail: GitHub Copilot uses the GitHub account chosen in the editor\'s Accounts menu (the person icon in the ' +
+      'activity bar). Turntrail shows each account\'s Copilot usage but does not switch or copy that login.'
+  );
 }
 
 async function undoAccountSwitch(item) {
@@ -360,6 +379,7 @@ async function showRawUsage(item) {
   if (!account) return;
 
   const api = await core();
+  if (account.provider === 'copilot') return showRawCopilotUsage(account, api);
   const claude = account.provider === 'claude';
 
   const endpoint = claude ? api.CLAUDE_USAGE_URL : api.CODEX_USAGE_URL;
@@ -390,6 +410,30 @@ async function showRawUsage(item) {
     content: JSON.stringify(
       {
         note: `Raw response from the ${agentName(account.provider)} usage endpoint, plus how Turntrail parsed it. No tokens are included.`,
+        endpoint,
+        httpStatus: raw.status,
+        rawResponse: raw.body,
+        parsedByTurntrail: raw.parsed
+      },
+      null,
+      2
+    )
+  });
+  await vscode.window.showTextDocument(document, { preview: false });
+}
+
+async function showRawCopilotUsage(account, api) {
+  const auth = await copilotAccounts.readAuth(account.id);
+  if (!auth?.accessToken) throw new Error(`"${account.label}" is not signed in to GitHub in this editor.`);
+  const endpoint = api.COPILOT_USAGE_URL;
+  const raw = await withProgress(`Reading usage for ${account.label}`, ({ signal }) =>
+    readRawUsage(api, { endpoint, headers: api.copilotApiHeaders(auth.accessToken), signal, provider: 'copilot', auth })
+  );
+  const document = await vscode.workspace.openTextDocument({
+    language: 'json',
+    content: JSON.stringify(
+      {
+        note: 'Raw response from the GitHub Copilot user endpoint, plus how Turntrail parsed it. No tokens are included.',
         endpoint,
         httpStatus: raw.status,
         rawResponse: raw.body,
@@ -606,17 +650,59 @@ function formatPercent(value) {
 async function addAccount(item) {
   const provider = await resolveProvider(item);
   if (!provider) return;
+  if (provider === 'copilot') return addCopilotAccount();
   const accounts = await accountsProvider.accounts(provider);
   await loginPanel.open({ provider, label: `${agentName(provider)} ${accounts.length + 1}` });
 }
 
+// A Copilot account is a GitHub account signed in to this editor. Adding one
+// records which GitHub account it is; the token stays with the editor.
+async function addCopilotAccount() {
+  const api = await core();
+  const existing = await accountsProvider.accounts('copilot');
+  const session = await copilotAccounts.chooseSession(
+    new Set(existing.map((account) => String(account.githubAccountId)))
+  );
+  if (!session) return;
+
+  const githubAccountId = String(session.account.id);
+  const login = session.account.label;
+  const duplicate = existing.find((account) => String(account.githubAccountId) === githubAccountId);
+  if (duplicate) {
+    vscode.window.showInformationMessage(`Turntrail: ${login} is already listed as "${duplicate.label}".`);
+    await accountsProvider.reloadUsageOne(duplicate.id, 'copilot', { force: true });
+    return;
+  }
+
+  const account = await api.createAccount({ label: login, provider: 'copilot' });
+  try {
+    await api.updateAccount(account.id, {
+      githubAccountId,
+      email: login,
+      signedInAt: new Date().toISOString()
+    });
+  } catch (error) {
+    await api.removeAccount(account.id, { purge: true, purgeLive: false }).catch(() => {});
+    throw error;
+  }
+  const usage = await withProgress(`Reading GitHub Copilot usage for ${login}`, ({ signal }) =>
+    accountsProvider.reloadUsageOne(account.id, 'copilot', { force: true, signal })
+  );
+  if (usage?.error && usage.error !== 'not-signed-in') {
+    vscode.window.showWarningMessage(`Turntrail: added ${login}, but its Copilot usage could not be read — ${usage.error}`);
+  } else {
+    vscode.window.setStatusBarMessage(`Turntrail: added GitHub Copilot account ${login}.`, 4000);
+  }
+}
+
 // The panel names the agent it was clicked in; the palette has to ask.
 async function resolveProvider(item) {
-  if (item?.provider === 'codex' || item?.provider === 'claude') return item.provider;
+  if (item?.provider === 'codex' || item?.provider === 'claude' || item?.provider === 'copilot') return item.provider;
   const picked = await vscode.window.showQuickPick(
     [
       { label: 'Codex', description: 'ChatGPT subscription or API key', provider: 'codex' },
-      { label: 'Claude Code', description: 'Claude Pro, Max, Team or Console account', provider: 'claude' }
+      { label: 'Claude Code', description: 'Claude Pro, Max, Team or Console account', provider: 'claude' },
+      { label: 'GitHub Copilot', description: 'Usage for a GitHub account signed in to this editor', provider: 'copilot' }
     ],
     { placeHolder: 'Which agent?' }
   );
@@ -626,6 +712,7 @@ async function resolveProvider(item) {
 async function importAccount(item) {
   const provider = await resolveProvider(item);
   if (!provider) return;
+  if (provider === 'copilot') return addCopilotAccount();
 
   const api = await core();
   const claude = provider === 'claude';
@@ -676,13 +763,29 @@ async function importAccount(item) {
 
 async function signInAccount(item) {
   const account = await resolveAccount(item);
-  if (account) {
-    await loginPanel.open({ provider: account.provider, accountId: account.id, label: account.label });
+  if (!account) return;
+  if (account.provider === 'copilot') {
+    // A token GitHub has refused needs a new one, not the same one again.
+    const force = accountsProvider.usage.get(account.id)?.requiresSignIn === true;
+    const session = await copilotAccounts.signIn(account, { force });
+    if (!session) return;
+    await markCopilotSignedIn(account.id);
+    await withProgress(`Reading GitHub Copilot usage for ${account.label}`, ({ signal }) =>
+      accountsProvider.reloadUsageOne(account.id, 'copilot', { force: true, signal })
+    );
+    return;
   }
+  await loginPanel.open({ provider: account.provider, accountId: account.id, label: account.label });
+}
+
+async function markCopilotSignedIn(accountId) {
+  const { updateAccount } = await core();
+  await updateAccount(accountId, { signedInAt: new Date().toISOString() });
 }
 
 async function recoverAccountLogin(item) {
   const account = await resolveAccount(item);
+  if (account?.provider === 'copilot') return explainCopilotSwitch();
   if (account) await loginPanel.recover({ provider: account.provider, accountId: account.id, label: account.label });
 }
 
@@ -749,6 +852,9 @@ function samePathKey(file) {
 async function openAccountTerminal(item) {
   const account = await resolveAccount(item);
   if (!account) return;
+  if (account.provider === 'copilot') {
+    throw new Error('GitHub Copilot accounts have no terminal of their own; Copilot runs inside the editor.');
+  }
   const api = await core();
   const claude = account.provider === 'claude';
 
@@ -805,6 +911,23 @@ async function forgetAccount(item) {
   const { removeAccount } = await core();
 
   let purge = Boolean(item?.purge);
+  if (account.provider === 'copilot') {
+    // Nothing of the login lives here - only the account id and a quota cache -
+    // so removing it always clears the directory and never touches GitHub.
+    if (!item?.confirmed) {
+      const choice = await vscode.window.showWarningMessage(
+        `Remove "${account.label}" from Turntrail?`,
+        { modal: true, detail: 'Its GitHub sign-in in this editor, and Copilot itself, are not affected.' },
+        'Remove'
+      );
+      if (choice !== 'Remove') return;
+    }
+    await removeAccount(account.id, { purge: true, purgeLive: false });
+    accountsProvider.usage.delete(account.id);
+    await accountsProvider.reloadUsage({ offline: true });
+    vscode.window.setStatusBarMessage(`Turntrail: removed "${account.label}".`, 4000);
+    return;
+  }
   if (!item?.confirmed) {
     const choice = await vscode.window.showWarningMessage(
       `Remove "${account.label}" from Turntrail?`,
@@ -864,6 +987,7 @@ async function refreshAccountQuota(item) {
 // brings the login back or shows why it needs a new sign-in.
 async function repairAccountLogin(item) {
   if (!item?.accountId || !item?.provider) return;
+  if (item.provider === 'copilot') return signInAccount(item);
   const api = await core();
   const agent = agentName(item.provider);
   const maintenance = await withProgress(`Repairing the ${agent} login`, ({ signal }) =>
@@ -973,7 +1097,9 @@ async function resolveAccount(item, options = {}) {
     if (activeId) activeIds.add(activeId);
   }
 
-  const pool = options.excludeActive ? accounts.filter((account) => !activeIds.has(account.id)) : accounts;
+  const pool = options.excludeActive
+    ? accounts.filter((account) => !activeIds.has(account.id) && account.provider !== 'copilot')
+    : accounts;
   if (pool.length === 0) {
     vscode.window.showInformationMessage('Turntrail: every account is already in use by its agent.');
     return undefined;
@@ -1994,6 +2120,15 @@ if (extensionTestsEnabled()) {
         sessionsWebviewResolved: Boolean(sessionsWebview?.view),
         sessionsWebviewScripts: sessionsWebview?.view?.webview?.options?.enableScripts === true,
         sessionsWebviewHtml: sessionsWebview?.view?.webview?.html || ''
+      };
+    },
+    // Exercises the editor's real GitHub authentication API without signing in.
+    async copilotProbe() {
+      const model = await accountsProvider.viewModel();
+      return {
+        sections: model.sections.map((section) => section.id),
+        editorAccounts: (await copilotAccounts.editorAccounts()).length,
+        hasGetAccounts: typeof vscode.authentication.getAccounts === 'function'
       };
     },
     latestState,

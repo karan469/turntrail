@@ -10,6 +10,7 @@ import { listAgentProcesses, matchingAgentProcesses } from './processes.js';
 import { deadLogin, deadLoginError } from './renewals.js';
 import { claudeApiHeaders } from './claude-oauth.js';
 import { providerFetch } from './http.js';
+import { fetchCopilotUsage } from './copilot.js';
 import {
   ProviderContractError,
   PROVIDER_CONTRACTS,
@@ -219,6 +220,22 @@ export async function getClaudeUsage(accountId, options = {}) {
     (auth, opts) => fetchClaudeUsageForAccount(accountId, auth, opts),
     options
   );
+  await reconcileUsagePlan(accountId, usage, options);
+  return usage;
+}
+
+// Copilot's credential belongs to the editor's GitHub sign-in, so the host
+// supplies `readCopilotAuth(accountId)` returning `{ accessToken, login }` - or
+// nothing when that account is not signed in. Without a host to ask, only a
+// cached reading can be served.
+export async function getCopilotUsage(accountId, options = {}) {
+  const read = async (id, opts) => {
+    if (typeof opts.readCopilotAuth !== 'function') {
+      throw new Error('GitHub Copilot usage is read through the editor\'s GitHub sign-in. Refresh it from the Turntrail panel.');
+    }
+    return opts.readCopilotAuth(id, opts);
+  };
+  const usage = await getUsage(accountId, read, fetchCopilotUsage, options);
   await reconcileUsagePlan(accountId, usage, options);
   return usage;
 }

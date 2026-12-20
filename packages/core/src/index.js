@@ -148,6 +148,7 @@ export {
   fetchCodexResetCredits,
   getClaudeUsage,
   getCodexUsage,
+  getCopilotUsage,
   consumeCodexResetCredit,
   clearQuotaCache,
   recordAuthenticationFailure,
@@ -164,6 +165,13 @@ export {
   CODEX_USAGE_URL,
   DEFAULT_QUOTA_TTL_MS
 } from './accounts/quota.js';
+export {
+  COPILOT_GITHUB_SCOPES,
+  COPILOT_USAGE_URL,
+  copilotApiHeaders,
+  fetchCopilotUsage,
+  normalizeCopilotUsage
+} from './accounts/copilot.js';
 export {
   activateClaudeAccount,
   activeClaudeAccountId,
