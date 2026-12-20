@@ -7,7 +7,7 @@ Turntrail does two independent jobs:
 - **Sessions and handoffs.** Search native and imported conversations in one view, preview one,
   snapshot your workspace, and write a clean, deterministic handoff you paste into the next agent.
   Everything stays local in `.turntrail/` — no telemetry, no network, no AI summarization.
-- **Accounts.** Keep several Codex subscriptions and Claude accounts signed in at once, see what each has left on a usage bar, and switch the official tools between them.
+- **Accounts.** Keep several Codex subscriptions and Claude accounts signed in at once, see what each has left on a usage bar, and switch the official tools between them. GitHub Copilot accounts signed in to the editor show their monthly premium-request, chat and completion allowances too.
 
 Use either without the other. The handoff flow never touches the network. Account actions, and
 background maintenance only when explicitly enabled, reach only the providers' own sign-in, token,
@@ -116,7 +116,7 @@ Sessions list say how many, rather than quietly leaving them out.
 
 **Accounts** — all of these are also reachable from the panel, which never sends you to a dropdown.
 
-- `Turntrail: Add Account` / `Add Codex Subscription` / `Add Claude Account`
+- `Turntrail: Add Account` / `Add Codex Subscription` / `Add Claude Account` / `Add GitHub Copilot Account`
 - `Turntrail: Import Current Login` / `Import Current Codex Login` / `Import Current Claude Login`
 - `Turntrail: Sign In` · `Recover Account Login from Backup` · `Repair Account Login`
 - `Turntrail: Switch Account` · `Undo Account Switch`
@@ -169,8 +169,8 @@ the card shows the last handoff with **Open** and **Copy prompt** beside it.
 
 ## Accounts
 
-An **Accounts** panel in the activity bar lists your Codex and Claude accounts in two labelled
-sections. Each section summarizes account readiness and comparable limit windows, without adding
+An **Accounts** panel in the activity bar lists your Codex, Claude and GitHub Copilot accounts in
+labelled sections. Each section summarizes account readiness and comparable limit windows, without adding
 percentages across accounts. Switching one provider has no effect on the other.
 
 Drag a card by its grip to reorder it within its provider. The order is shared across workspaces
@@ -367,6 +367,34 @@ so the panel reports quota as unavailable instead of treating the account as sig
 picker lives in the sidebar and status bar rather than inside Codex's or Claude's own menu. Tools
 that put it there patch the desktop application itself, which pins them to an exact app build.
 
+### GitHub Copilot
+
+The **GitHub Copilot** section shows usage for any GitHub account signed in to this editor. Choose
+**Use a GitHub account signed in to this editor** (or **Add another account**) and pick one of the
+editor's GitHub accounts, or sign in to another; the editor asks once whether Turntrail may use it.
+Add as many as you have, such as a personal Copilot Pro account and a work Copilot Business account.
+
+Each card shows the plan and one bar per monthly allowance: **Premium requests** (for example
+`235 of 300 left`), **Chat** and **Completions**. Unlimited allowances say so. All of them
+reset on the date GitHub reports. Using up premium requests counts as **Limit reached** only when
+your plan does not allow paid overage. If it does, the card says overage billing is on.
+
+Copilot works differently from Codex and Claude, by design:
+
+- **No stored credential.** The editor's GitHub sign-in owns the token and renews it. Turntrail
+  borrows it for each usage read and writes only the GitHub account id, login and quota cache under
+  `~/.turntrail/accounts/`. There is no backup, recovery, terminal or **Delete credentials** action
+  because there is nothing to recover or delete.
+- **No switching.** Copilot uses the GitHub account chosen in the editor's Accounts menu, and only
+  that. Turntrail shows each account's usage so you can decide, but it never changes which account
+  Copilot uses.
+- **Observed endpoint.** Usage comes from `api.github.com/copilot_internal/user`, which Copilot's own
+  clients use for their quota display. It is not a published API. If its shape changes, the card says
+  so, and **Raw Response** shows exactly what came back.
+- **Signed out or refused.** If the account is signed out of the editor, the card offers **Sign in**.
+  If GitHub refuses the token, it offers **Sign in again**, which asks for a new token for that same
+  GitHub account.
+
 ---
 
 ## What this accesses
@@ -377,6 +405,7 @@ Turntrail is a local tool. Here is exactly what it touches and why.
 
 - Your agent transcripts under `~/.claude/projects/`, `~/.codex/sessions/`, `~/.gemini/tmp/`, and `~/.cursor/projects/` (plus `~/.codex/session_index.jsonl` for chat names). These are copied into the ledger; the originals are never edited. Turntrail does not open Cursor's live editor databases.
 - Your current sign-in files (`~/.codex/auth.json`, `~/.claude/.credentials.json` and the matching config), so the accounts panel can show which account is active and how much quota remains.
+- For GitHub Copilot accounts you add, the editor's GitHub sign-in for that account. Turntrail uses it only after the editor asks for your consent, only to read Copilot usage, and never writes the token anywhere.
 
 **Writes, only in these two places:**
 
@@ -385,7 +414,8 @@ Turntrail is a local tool. Here is exactly what it touches and why.
 
 **Network:** the handoff flow makes **no network calls at all**. The optional accounts panel and the
 separately opt-in background maintenance setting contact only the providers' own endpoints —
-Anthropic and OpenAI sign-in, token refresh, and usage/quota. Background maintenance is disabled by
+Anthropic and OpenAI sign-in, token refresh, and usage/quota, and GitHub's Copilot usage endpoint for
+Copilot accounts you add. Background maintenance is disabled by
 default. Your credentials go to the service that issued them and nowhere else. There is **no
 telemetry** and no other server involved.
 

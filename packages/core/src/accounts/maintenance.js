@@ -40,7 +40,9 @@ export async function maintainAccounts(options = {}) {
     return await withFileLock(
       accountMaintenanceLockPath(options),
       async () => {
-        const all = await listAccounts(options);
+        // Copilot logins belong to the editor's GitHub sign-in, which renews
+        // them itself; there is nothing here for maintenance to keep alive.
+        const all = (await listAccounts(options)).filter((account) => account.provider !== 'copilot');
         // `accountIds` maintains just those, as a card's "Try again" does.
         // Which Claude account owns the live login is still worked out from
         // all of them.

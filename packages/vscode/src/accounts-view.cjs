@@ -15,8 +15,15 @@ const { classifyAccountHealth, recommendAccount } = require('./account-health.cj
 
 const PROVIDERS = [
   { id: 'codex', title: 'Codex', noun: 'subscription' },
-  { id: 'claude', title: 'Claude Code', noun: 'account' }
+  { id: 'claude', title: 'Claude Code', noun: 'account' },
+  { id: 'copilot', title: 'GitHub Copilot', noun: 'account' }
 ];
+
+// Copilot follows the GitHub account chosen in the editor's own Accounts menu,
+// so Turntrail shows its usage but never switches, renews or copies its login.
+function switchable(provider) {
+  return provider === 'codex' || provider === 'claude';
+}
 
 function loginNeedsUpdate(account, activeId, hasAuthenticationIssue = false) {
   const signedInAt = Date.parse(account.signedInAt || '');
@@ -42,8 +49,9 @@ function authenticationFailureLabel(code, reason) {
 }
 
 class AccountsStore {
-  constructor(core) {
+  constructor(core, options = {}) {
     this.core = core;
+    this.copilot = options.copilot;
     this.usage = new Map();
     this.activeIds = {};
     this.handoff = undefined;
@@ -57,6 +65,10 @@ class AccountsStore {
   }
 
   async reloadActive(provider, known) {
+    if (!switchable(provider)) {
+      this.activeIds[provider] = undefined;
+      return undefined;
+    }
     const { activeCodexAccountId, activeClaudeAccountId } = await this.core();
     const accounts = known || (await this.accounts(provider));
     const resolve = provider === 'claude' ? activeClaudeAccountId : activeCodexAccountId;
@@ -64,8 +76,27 @@ class AccountsStore {
     return this.activeIds[provider];
   }
 
+  // How one provider's usage is read. Copilot's token is borrowed from the
+  // editor's GitHub sign-in for each read rather than kept on disk.
+  usageReader(providerId, api) {
+    if (providerId === 'claude') return api.getClaudeUsage;
+    if (providerId === 'copilot') {
+      return (accountId, options) => api.getCopilotUsage(accountId, {
+        ...options,
+        readCopilotAuth: this.copilot ? (id) => this.copilot.readAuth(id) : undefined
+      });
+    }
+    return api.getCodexUsage;
+  }
+
+  signedInCheck(providerId, api) {
+    if (providerId === 'claude') return api.isClaudeSignedIn;
+    if (providerId === 'copilot') return (id) => (this.copilot ? this.copilot.isSignedIn(id) : Promise.resolve(false));
+    return api.isSignedIn;
+  }
+
   async reloadUsage(options = {}) {
-    const { getCodexUsage, getClaudeUsage } = await this.core();
+    const api = await this.core();
     const all = [];
 
     // A refresh can be scoped to one provider, so refreshing Codex's pool does
@@ -73,7 +104,7 @@ class AccountsStore {
     const providers = options.providerId ? PROVIDERS.filter((p) => p.id === options.providerId) : PROVIDERS;
     for (const provider of providers) {
       const accounts = await this.accounts(provider.id);
-      const read = provider.id === 'claude' ? getClaudeUsage : getCodexUsage;
+      const read = this.usageReader(provider.id, api);
       await Promise.all(
         accounts.map(async (account) => {
           try {
@@ -95,8 +126,7 @@ class AccountsStore {
   // behind a card's own refresh button - and because a Codex read renews the
   // token, it doubles as "wake this one account up" for a login gone stale.
   async reloadUsageOne(accountId, providerId, options = {}) {
-    const { getCodexUsage, getClaudeUsage } = await this.core();
-    const read = providerId === 'claude' ? getClaudeUsage : getCodexUsage;
+    const read = this.usageReader(providerId, await this.core());
     try {
       this.usage.set(accountId, await read(accountId, { renewalSource: 'panel', ...options }));
     } catch (error) {
@@ -164,7 +194,8 @@ class AccountsStore {
   // Everything the panel and the status bar draw, resolved in one place so the
   // two can never disagree about which subscription is in use.
   async viewModel() {
-    const { isSignedIn, isClaudeSignedIn, resumesAt } = await this.core();
+    const api = await this.core();
+    const { resumesAt } = api;
 
     const sections = [];
     for (const provider of PROVIDERS) {
@@ -177,7 +208,7 @@ class AccountsStore {
       // result: an account that has never been polled has no usage record at
       // all, and treating that as signed in offered "Use this" on an account
       // that could not possibly be switched to.
-      const check = provider.id === 'claude' ? isClaudeSignedIn : isSignedIn;
+      const check = this.signedInCheck(provider.id, api);
       const signedIn = new Map(
         await Promise.all(accounts.map(async (item) => [item.id, await check(item.id).catch((error) => {
           if (error.code === 'ACCOUNT_IDENTITY_MISMATCH') this.usage.set(item.id, {
@@ -233,6 +264,7 @@ class AccountsStore {
     const row = {
       id: account.id,
       provider: provider.id,
+      switchable: switchable(provider.id),
       label: account.label,
       plan: effectivePlan(account, identityMismatch ? undefined : usage),
       email: identityMismatch ? account.email : usage?.email || account.email,
@@ -261,7 +293,8 @@ class AccountsStore {
       windows: windows.map((window) => ({
         label: window.label,
         remaining: window.remainingPercent,
-        resetsAt: window.resetsAt
+        resetsAt: window.resetsAt,
+        detail: typeof window.detail === 'string' ? window.detail : undefined
       })),
       additionalLimits: (hasAuthenticationIssue || hasUsageAccessIssue ? [] : (usage?.additionalLimits || [])).map((limit) => ({
         id: limit.id,
@@ -525,6 +558,7 @@ function html(webview) {
        opposite - white on dark, black on light - and is defined per theme. */
     --edge-claude: #d97757;
     --edge-codex: var(--vscode-foreground);
+    --edge-copilot: var(--vscode-charts-purple, #8957e5);
   }
   body.vscode-dark { --edge-codex: #ffffff; }
   body.vscode-light { --edge-codex: #000000; }
@@ -551,6 +585,7 @@ function html(webview) {
   }
   .agent[data-provider="codex"] { --edge: var(--edge-codex); }
   .agent[data-provider="claude"] { --edge: var(--edge-claude); }
+  .agent[data-provider="copilot"] { --edge: var(--edge-copilot); }
   .agent[data-provider="handoff"] { --edge: var(--vscode-charts-blue, #3794ff); }
   /* Sitting on the border so the rule reads as a titled frame, not a heading
      that happens to be above a box. */
@@ -874,9 +909,10 @@ function levelOf(remaining) {
 function renderMeter(window) {
   const state = levelOf(window.remaining);
   const reset = window.resetsAt ? until(window.resetsAt) : '';
+  const detail = window.detail ? ' · ' + esc(window.detail) : '';
   return '<div class="meter">' +
     '<div class="meter-top">' +
-      '<span class="meter-label"><b>' + esc(window.label) + '</b>' + (reset ? ' · ' + esc(reset) : '') + '</span>' +
+      '<span class="meter-label"><b>' + esc(window.label) + '</b>' + detail + (reset ? ' · ' + esc(reset) : '') + '</span>' +
       '<span class="pct ' + (state === 'ok' ? '' : state) + '">' + pct(window.remaining) + '</span>' +
     '</div>' +
     '<div class="bar"><i style="width:' + barWidth(window.remaining) + '%;--fill:' + fillColor(state) + '"></i></div>' +
@@ -917,7 +953,9 @@ function renderRow(row) {
   else if (row.needsActivation) status = 'New sign-in ready';
   else if (row.authenticationFailureLabel) status = esc(row.authenticationFailureLabel);
   else if (row.usageAccessFailure === 'USAGE_PERMISSION_DENIED') {
-    status = 'Claude denied access to subscription usage (USAGE_PERMISSION_DENIED)';
+    status = row.provider === 'copilot'
+      ? 'GitHub returned no Copilot usage; this account may have no Copilot plan (USAGE_PERMISSION_DENIED)'
+      : 'Claude denied access to subscription usage (USAGE_PERMISSION_DENIED)';
   }
   else if (row.requiresRevalidation) status = row.active ? 'Selected login needs repair' : 'Login needs repair';
   else if (!row.signedIn) status = row.active ? 'Selected login needs sign-in' : 'Not signed in';
@@ -947,6 +985,9 @@ function renderRow(row) {
   const resetCredits = renderResetCredits(row);
   const authenticationFailure = row.requiresSignIn || row.requiresRevalidation;
   const usageAccessFailure = Boolean(row.usageAccessFailure);
+  // Copilot cards have no switch, terminal, backup or stored credential: the
+  // editor's GitHub sign-in owns that login.
+  const canSwitch = row.switchable !== false;
 
   const act = (action, text, cls) =>
     '<button class="' + (cls || '') + '" data-act="' + action + '" data-id="' + id +
@@ -992,21 +1033,21 @@ function renderRow(row) {
         ? act('repair', 'Repair login', 'primary')
         : authenticationFailure
         ? act('signin', 'Sign in again', 'primary')
-        : (usageAccessFailure
+        : (usageAccessFailure || !canSwitch
             ? ''
             : row.needsActivation
             ? act('switch', 'Update ' + (row.provider === 'claude' ? 'Claude' : 'Codex') + ' login', 'primary')
             : (row.active || !row.signedIn ? '' : act('switch', 'Use this', 'primary')))) +
       (row.identityMismatch || authenticationFailure || row.signedIn ? '' : act('signin', 'Sign in', 'primary')) +
-      (row.identityMismatch || authenticationFailure || !row.signedIn ? act('recover', 'Recover from backup') : '') +
-      (row.signedIn ? act('terminal', 'Terminal') : '') +
+      (canSwitch && (row.identityMismatch || authenticationFailure || !row.signedIn) ? act('recover', 'Recover from backup') : '') +
+      (canSwitch && row.signedIn ? act('terminal', 'Terminal') : '') +
       (row.signedIn ? act('raw', 'Raw Response') : '') +
       '<button data-ask="' + id + '">Remove</button>' +
     '</div>' +
     '<div class="confirm" id="confirm-' + id + '" hidden>' +
       '<span>Remove this account?</span>' +
       act('forget', 'Forget') +
-      act('purge', 'Delete credentials', 'danger') +
+      (canSwitch ? act('purge', 'Delete credentials', 'danger') : '') +
       '<button data-cancel="' + id + '">Cancel</button>' +
     '</div>' +
   '</li>';
@@ -1019,9 +1060,13 @@ function renderSection(section) {
 
   const body = section.rows.length === 0
     ? '<div class="empty">No ' + esc(section.title) + ' ' + noun + 's yet. ' +
-        'Existing logins are never picked up on their own — adopt the one on this machine, or sign in to another.</div>' +
-      '<button class="add adopt" data-act="import" data-provider="' + provider + '">' +
-        'Use the ' + esc(section.title) + ' login on this machine</button>'
+        (section.id === 'copilot'
+          ? 'Turntrail reads Copilot usage through the GitHub accounts signed in to this editor and stores no GitHub token.</div>' +
+            '<button class="add adopt" data-act="import" data-provider="' + provider + '">' +
+              'Use a GitHub account signed in to this editor</button>'
+          : 'Existing logins are never picked up on their own — adopt the one on this machine, or sign in to another.</div>' +
+            '<button class="add adopt" data-act="import" data-provider="' + provider + '">' +
+              'Use the ' + esc(section.title) + ' login on this machine</button>')
     : '<div class="pool">' +
         '<div class="pool-top"><span class="pool-title">Account readiness</span>' +
           '<span class="pool-total">' + summary.ready + '/' + summary.count + ' ready</span></div>' +

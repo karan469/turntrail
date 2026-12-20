@@ -73,6 +73,7 @@
     "onCommand:turntrail.importAccount",
     "onCommand:turntrail.addCodexAccount",
     "onCommand:turntrail.addClaudeAccount",
+    "onCommand:turntrail.addCopilotAccount",
     "onCommand:turntrail.importCodexAccount",
     "onCommand:turntrail.importClaudeAccount",
     "onCommand:turntrail.signInAccount",
@@ -109,6 +110,7 @@
     "onCommand:contextBridge.importAccount",
     "onCommand:contextBridge.addCodexAccount",
     "onCommand:contextBridge.addClaudeAccount",
+    "onCommand:contextBridge.addCopilotAccount",
     "onCommand:contextBridge.importCodexAccount",
     "onCommand:contextBridge.importClaudeAccount",
     "onCommand:contextBridge.signInAccount",
@@ -175,6 +177,10 @@
       {
         "command": "turntrail.addClaudeAccount",
         "title": "Turntrail: Add Claude Account"
+      },
+      {
+        "command": "turntrail.addCopilotAccount",
+        "title": "Turntrail: Add GitHub Copilot Account"
       },
       {
         "command": "turntrail.importClaudeAccount",

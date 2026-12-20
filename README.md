@@ -10,7 +10,7 @@ Turntrail is a local, vendor-neutral handoff layer for developers who switch bet
 - 🧾 **Lossless** — native transcripts are imported verbatim as JSONL. No AI summary in the core flow.
 - ✂️ **Lean handoffs** — duplicate turns are collapsed, noisy tool output is trimmed, inline screenshots are stripped, and common credential formats are redacted before export.
 - 🧰 **Two ways to use it** — a `turntrail` CLI and a VS Code extension (works in forks like Cursor, Windsurf, and Google Antigravity).
-- 👥 **Many accounts, one panel** — keep several Codex subscriptions and Claude accounts signed in at once, see what each has left, and switch the official tools between them.
+- 👥 **Many accounts, one panel** — keep several Codex subscriptions and Claude accounts signed in at once, see what each has left, and switch the official tools between them. GitHub Copilot accounts signed in to the editor show their monthly allowances alongside them.
 
 ---
 
@@ -322,6 +322,12 @@ then compares remaining quota between similarly capable accounts. It is a genera
 a promise that every model is available; provider-reported plan and model entitlements remain the
 authority. A successful usage read also reconciles a changed provider plan, so upgrades and
 downgrades do not leave a stale badge in the panel.
+
+A third section, **GitHub Copilot**, shows the monthly premium-request, chat and completion
+allowances of every GitHub account you add from those signed in to the editor. Turntrail borrows the
+editor's GitHub token for each read and stores no Copilot credential. It does not switch Copilot
+accounts: Copilot always uses the account chosen in the editor's Accounts menu. See the
+[extension README](packages/vscode/README.md#github-copilot) for details.
 
 ### The mechanism is one environment variable
 
