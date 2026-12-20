@@ -187,7 +187,7 @@ function newestStateDatabase(home) {
 // `node:sqlite` exists from Node 22.5 and announces itself as experimental on
 // load. That notice is about Node, not about anything the user can act on, so
 // it is kept out of the CLI's output. Older runtimes simply skip this check.
-async function loadSqlite() {
+export async function loadSqlite() {
   const original = process.emitWarning;
   process.emitWarning = function filtered(warning, ...rest) {
     const text = typeof warning === 'string' ? warning : warning?.message;

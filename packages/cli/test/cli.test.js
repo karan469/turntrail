@@ -191,4 +191,26 @@ test('usage renders the total in four parts per agent, insights, and a breakdown
   assert.match(renderUsage(summary, 'model'), /gpt-6\.1-sol\s+Codex\s+578M\s+2\.6M\s+9\.1M\s+3706/);
   assert.match(renderUsage(summary, 'day'), /2026-10-08\s+100M\s+100M\s+1\.0M\s+2\.0M/);
   assert.match(renderUsage(summary, 'agent', { total: 12.345, priced: 1, unpriced: ['gpt-6.1-sol'] }), /US\$12\.35 across 1 model\(s\); no price for gpt-6\.1-sol/);
+  // Copilot is left out until it has recorded something.
+  assert.doesNotMatch(text, /Copilot/);
+});
+
+test('usage lists GitHub Copilot and the AI Credits it recorded once it has any', async () => {
+  const { renderUsage } = await import('../src/cli.js');
+  const parts = (total, output, credits = 0) => ({ output, newInput: total - output, resent: 0, cacheRead: 0, total, calls: 1, credits });
+  const windows = (value) => ({ today: value, last7: value, lastHour: value, last24h: value, last30: value });
+  const summary = {
+    days: 1,
+    range: { from: '2026-12-20', to: '2026-12-20' },
+    windows: { claude: windows(parts(0, 0)), codex: windows(parts(0, 0)), copilot: windows(parts(5000, 400, 12.5)) },
+    burnPerHour: { claude: 0, codex: 0, copilot: 208 },
+    daily: [{ day: '2026-12-20', claude: parts(0, 0), codex: parts(0, 0), copilot: parts(5000, 400, 12.5) }],
+    byModel: [],
+    byProject: [],
+    byAccount: [],
+    insights: []
+  };
+  assert.match(renderUsage(summary), /GitHub Copilot\s+5k\s+5k\s+400/);
+  assert.match(renderUsage(summary), /GitHub Copilot AI Credits billed, where Copilot recorded them: 12\.50/);
+  assert.match(renderUsage(summary, 'day'), /Day\s+Claude Code\s+Codex\s+GitHub Copilot\s+Claude written\s+Codex written\s+Copilot written/);
 });

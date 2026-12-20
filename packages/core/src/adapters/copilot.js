@@ -15,8 +15,10 @@ import {
   reportDiscoveryError
 } from './common.js';
 import { previewOf } from './preview.js';
+import { discoverVscodeChatSessions, importVscodeChatSession, isVscodeChatFile } from './vscode-chat.js';
 
-// GitHub Copilot CLI sessions. Each one is a folder under
+// GitHub Copilot CLI sessions; Copilot Chat's chats in the editor are read by
+// vscode-chat.js. Each CLI session is a folder under
 // `~/.copilot/session-state/<id>/` (or `$COPILOT_HOME/session-state`) holding
 // `events.jsonl`, an append-only event log, and `workspace.yaml` with the
 // folder, branch and summary. Early CLIs wrote a flat `<id>.jsonl` instead.
@@ -44,7 +46,21 @@ export function isCopilotEventsFile(filePath, stateDir) {
   return parts.length === 1 && parts[0].endsWith('.jsonl');
 }
 
+// Copilot's chats from both places it runs: Copilot CLI's sessions and the
+// chats the editor saved for Copilot Chat. `copilotSources` narrows that to
+// 'cli' or 'editor'.
 export async function discoverCopilotSessions(options = {}) {
+  if (options.path) {
+    return isVscodeChatFile(options.path) ? discoverVscodeChatSessions(options) : discoverCopilotCliSessions(options);
+  }
+  const sources = options.copilotSources || ['cli', 'editor'];
+  const found = [];
+  if (sources.includes('cli')) found.push(...(await discoverCopilotCliSessions(options)));
+  if (sources.includes('editor')) found.push(...(await discoverVscodeChatSessions(options)));
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, options.limit || 300);
+}
+
+async function discoverCopilotCliSessions(options = {}) {
   const root = options.root || process.cwd();
   const stateDir = copilotSessionStateDir(options);
   const files = options.path
@@ -97,6 +113,7 @@ export async function discoverCopilotSessions(options = {}) {
 // last compaction: the summary Copilot wrote, then everything since. The whole
 // session stays in the native file.
 export async function importCopilotSession(root, session, options = {}) {
+  if (session.format === 'vscode-chat' || isVscodeChatFile(session.path)) return importVscodeChatSession(root, session, options);
   const collector = createBoundedTurnCollector(options);
   const sessionId = session.sessionId || copilotSessionId(session.path);
   const compaction = options.fromLastCompaction === false ? undefined : await lastCompaction(session.path, options);

@@ -90,7 +90,7 @@ a machine/editor that fully stopped it, must be resumed again.
 
 ## Usage Statistics
 
-A third panel shows token use across Claude Code, Codex and GitHub Copilot CLI, read from the chats
+A third panel shows token use across Claude Code, Codex and GitHub Copilot, read from the chats
 they write on this machine. Copilot appears only once it has recorded something. It leads with the total processed, split into what the agent wrote, new input, context
 re-sent after a cache expired, and cache reads, and points out what stands out in the last week with
 something to do about it. Usage over time by agent or model, when each account's limits will run out
@@ -105,9 +105,9 @@ Sessions list say how many, rather than quietly leaving them out.
 **Handoff**
 
 - `Turntrail: Discover Claude Sessions` / `Discover Codex Sessions`
-- `Turntrail: Discover Gemini Sessions` / `Discover Cursor Sessions` / `Discover Copilot CLI Sessions`
+- `Turntrail: Discover Gemini Sessions` / `Discover Cursor Sessions` / `Discover Copilot Sessions`
 - `Turntrail: Import Latest Claude Session` / `Import Latest Codex Session`
-- `Turntrail: Import Latest Gemini Session` / `Import Latest Cursor Session` / `Import Latest Copilot CLI Session`
+- `Turntrail: Import Latest Gemini Session` / `Import Latest Cursor Session` / `Import Latest Copilot Session`
 - `Turntrail: Handoff to New / Existing Claude Session`
 - `Turntrail: Handoff to New / Existing Codex Session`
 - `Turntrail: Open Latest Handoff`
@@ -428,10 +428,22 @@ Copilot works differently from Codex and Claude, by design:
   same GitHub account. If neither is there, the card offers **Sign in**. If GitHub refuses the token,
   it offers **Sign in again**, which asks for a new token for that same GitHub account.
 
-Copilot CLI chats also appear in **Usage Statistics**, where GitHub Copilot gets its own series once
+Copilot's chats also appear in **Usage Statistics**, where GitHub Copilot gets its own series once
 it has recorded something, and in the **Sessions** list, where they can be previewed, imported and
-handed off to Claude or Codex like any other chat. Copilot CLI writes a session's token totals when
-the session ends, so a session that is still running counts once it closes.
+handed off to Claude or Codex like any other chat. Both places Copilot runs are read:
+
+- **Copilot CLI.** Its sessions under `~/.copilot/session-state/`. Usage comes from
+  `~/.copilot/session-store.db`, where Copilot CLI logs every model call as it happens, opened
+  read-only. That needs an editor whose Node.js includes `node:sqlite`, as current VS Code's does;
+  otherwise a session counts from the totals Copilot CLI writes when it ends.
+- **Copilot Chat in the editor.** The chats VS Code saves for Copilot Chat, and those of VS Code
+  Insiders, VSCodium, Cursor and Windsurf, listed under the editor's name. A chat handed off from
+  the middle of a long conversation starts at Copilot's last summary of it. Copilot Chat records
+  tokens only in chats from early 2026 on, and before Copilot Chat 0.69 only for the last model call
+  of each request, so older chats count short or not at all.
+
+Where Copilot records the AI Credits GitHub billed (Copilot CLI's database and session totals, and
+Copilot Chat 0.69 and later), the GitHub Copilot tile shows them beside its tokens.
 
 ---
 
@@ -441,9 +453,10 @@ Turntrail is a local tool. Here is exactly what it touches and why.
 
 **Reads, never modifies:**
 
-- Your agent transcripts under `~/.claude/projects/`, `~/.codex/sessions/`, `~/.gemini/tmp/`, and `~/.cursor/projects/` (plus `~/.codex/session_index.jsonl` for chat names). These are copied into the ledger; the originals are never edited. Turntrail does not open Cursor's live editor databases.
+- Your agent transcripts under `~/.claude/projects/`, `~/.codex/sessions/`, `~/.gemini/tmp/`, `~/.cursor/projects/` and `~/.copilot/session-state/` (plus `~/.codex/session_index.jsonl` for chat names), and the Copilot Chat chats your editors saved in their `workspaceStorage/*/chatSessions/` and `globalStorage/emptyWindowChatSessions/` folders. These are copied into the ledger; the originals are never edited. Turntrail does not open Cursor's live editor databases.
+- For Usage Statistics, Copilot CLI's `~/.copilot/session-store.db`, opened read-only. When Copilot CLI is not running it is opened as immutable, so nothing is created beside it.
 - Your current sign-in files (`~/.codex/auth.json`, `~/.claude/.credentials.json` and the matching config), so the accounts panel can show which account is active and how much quota remains.
-- For GitHub Copilot accounts you add, the editor's GitHub sign-in for that account. Turntrail uses it only after the editor asks for your consent, only to read Copilot usage, and never writes the token anywhere.
+- For GitHub Copilot accounts you add, a GitHub login already on the machine: Copilot CLI's keychain entry, the GitHub CLI's (`gh`) login, the `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` variable, or the editor's GitHub sign-in after the editor asks for your consent. Turntrail reads the token only for a usage read, sends it only to `api.github.com`, and never writes it anywhere.
 
 **Writes, only in these two places:**
 

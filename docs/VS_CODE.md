@@ -1,6 +1,6 @@
 # VS Code Extension
 
-Turntrail includes a VS Code extension package for developers who use Claude, Codex, Gemini CLI, Cursor Agent, and GitHub Copilot CLI alongside their editor.
+Turntrail includes a VS Code extension package for developers who use Claude, Codex, Gemini CLI, Cursor Agent, and GitHub Copilot (Copilot CLI and Copilot Chat in the editor) alongside their editor.
 
 It does two separate jobs: it indexes sessions and generates **handoffs** between agents, and it
 manages **accounts** for Claude and Codex in a sidebar panel. The two are independent — you can use
@@ -20,12 +20,12 @@ Open the command palette and run:
 - `Turntrail: Discover Codex Sessions`
 - `Turntrail: Discover Gemini Sessions`
 - `Turntrail: Discover Cursor Sessions`
-- `Turntrail: Discover Copilot CLI Sessions`
+- `Turntrail: Discover Copilot Sessions`
 - `Turntrail: Import Latest Claude Session`
 - `Turntrail: Import Latest Codex Session`
 - `Turntrail: Import Latest Gemini Session`
 - `Turntrail: Import Latest Cursor Session`
-- `Turntrail: Import Latest Copilot CLI Session`
+- `Turntrail: Import Latest Copilot Session`
 - `Turntrail: Open Latest Handoff`
 - `Turntrail: Copy Latest Handoff Prompt`
 - `Turntrail: Create Handoff`

@@ -295,7 +295,7 @@
       },
       {
         "command": "turntrail.discoverCopilot",
-        "title": "Turntrail: Discover Copilot CLI Sessions"
+        "title": "Turntrail: Discover Copilot Sessions"
       },
       {
         "command": "turntrail.discoverCursor",
@@ -315,7 +315,7 @@
       },
       {
         "command": "turntrail.importLatestCopilot",
-        "title": "Turntrail: Import Latest Copilot CLI Session"
+        "title": "Turntrail: Import Latest Copilot Session"
       },
       {
         "command": "turntrail.importLatestCursor",

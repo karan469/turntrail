@@ -144,7 +144,7 @@ export async function runCli(argv, io = process, dependencies = {}) {
   }
 
   if (command === 'discover') {
-    if (!flags.provider) throw new Error('discover requires --provider claude|codex|gemini|cursor');
+    if (!flags.provider) throw new Error('discover requires --provider claude|codex|gemini|cursor|copilot');
     const sessions = await discoverNativeSessions(flags.provider, {
       root: cwd,
       all: Boolean(flags.all),
@@ -619,7 +619,8 @@ function formatTokens(value) {
   return String(Math.round(value));
 }
 
-const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' };
+const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot' };
+const AGENT_SHORT_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
 
 export function renderUsage(summary, by = 'agent', cost) {
   const span = summary.range.max ? `all time, ${summary.days} days` : `last ${summary.days} days`;
@@ -629,10 +630,13 @@ export function renderUsage(summary, by = 'agent', cost) {
     const line = (row) => row.map((cell, i) => (i === 0 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i]))).join('  ');
     lines.push(line(header), ...rows.map(line), '');
   };
-  const sumOf = (agent, key) => summary.daily.reduce((sum, point) => sum + (point[agent][key] || 0), 0);
+  const sumOf = (agent, key) => summary.daily.reduce((sum, point) => sum + (point[agent]?.[key] || 0), 0);
+  // Copilot is listed once it has recorded anything, so the report stays as
+  // it was for people who do not use it.
+  const agents = ['claude', 'codex', 'copilot'].filter((agent) => agent !== 'copilot' || sumOf(agent, 'total') > 0 || sumOf(agent, 'credits') > 0);
   if (by === 'day') {
-    table(['Day', 'Claude Code', 'Codex', 'Claude written', 'Codex written'], summary.daily.map((point) => [
-      point.day, formatTokens(point.claude.total), formatTokens(point.codex.total), formatTokens(point.claude.output), formatTokens(point.codex.output)
+    table(['Day', ...agents.map((agent) => AGENT_NAMES[agent]), ...agents.map((agent) => `${AGENT_SHORT_NAMES[agent]} written`)], summary.daily.map((point) => [
+      point.day, ...agents.map((agent) => formatTokens(point[agent].total)), ...agents.map((agent) => formatTokens(point[agent].output))
     ]));
   } else if (by === 'model' || by === 'project' || by === 'account') {
     const rows = { model: summary.byModel, project: summary.byProject, account: summary.byAccount }[by];
@@ -640,7 +644,7 @@ export function renderUsage(summary, by = 'agent', cost) {
       row.label, AGENT_NAMES[row.agent] || row.agent, formatTokens(row.total), formatTokens(row.output), formatTokens(row.resent), row.calls
     ]));
   } else {
-    table(['Agent', 'Today', summary.range.max ? 'All time' : `${summary.days} days`, 'Output', 'Other input', 'Est. reprocessed', 'Cache reads', 'Per hour'], ['claude', 'codex'].map((agent) => [
+    table(['Agent', 'Today', summary.range.max ? 'All time' : `${summary.days} days`, 'Output', 'Other input', 'Est. reprocessed', 'Cache reads', 'Per hour'], agents.map((agent) => [
       AGENT_NAMES[agent],
       formatTokens(summary.windows[agent].today.total),
       formatTokens(sumOf(agent, 'total')),
@@ -650,6 +654,10 @@ export function renderUsage(summary, by = 'agent', cost) {
       formatTokens(sumOf(agent, 'cacheRead')),
       formatTokens(summary.burnPerHour[agent])
     ]));
+  }
+  const credits = sumOf('copilot', 'credits');
+  if (credits > 0) {
+    lines.push(`GitHub Copilot AI Credits billed, where Copilot recorded them: ${credits >= 100 ? Math.round(credits).toLocaleString('en-US') : credits.toFixed(2)}`, '');
   }
   if (cost) {
     lines.push(`Estimated cost at the prices given: US$${cost.total.toFixed(2)} across ${cost.priced} model(s)` +

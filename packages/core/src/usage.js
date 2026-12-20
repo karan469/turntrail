@@ -1,13 +1,22 @@
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ensureDir, pathExists, writeFileAtomic } from './fs-utils.js';
 import { accountsRoot, listAccounts } from './accounts/store.js';
 import { claudeHome, defaultClaudeHome } from './accounts/claude.js';
 import { codexHome, defaultCodexHome } from './accounts/codex.js';
 import { readCodexThreadNames } from './adapters/codex-index.js';
-import { copilotSessionStateDir, isCopilotEventsFile } from './adapters/copilot.js';
-import { checkCodexStorage } from './adapters/codex-storage.js';
+import { copilotDataHome, copilotSessionStateDir, isCopilotEventsFile } from './adapters/copilot.js';
+import { checkCodexStorage, loadSqlite } from './adapters/codex-storage.js';
+import {
+  copilotRequests,
+  listVscodeChatFiles,
+  readVscodeChat,
+  vscodeChatRequestUsage,
+  vscodeChatTitle,
+  vscodeWorkspaceFolder
+} from './adapters/vscode-chat.js';
 import { isZstdTranscript, openTranscript, zstdSupported } from './adapters/common.js';
 
 // Token use, read from the transcripts the agents already write.
@@ -18,6 +27,13 @@ import { isZstdTranscript, openTranscript, zstdSupported } from './adapters/comm
 // reads those figures from every transcript folder on the machine, the default
 // homes and each managed account's, and keeps a small index of hourly totals
 // so a later pass reads only what was appended since.
+//
+// Copilot has two more records. Copilot CLI also logs every model call in
+// `~/.copilot/session-store.db`, which is read when this Node.js has
+// `node:sqlite` and then counts instead of the session totals. Copilot Chat in
+// VS Code and the editors built on it saves each chat with, since early 2026,
+// the tokens of every request, and since Copilot Chat 0.69 the AI Credits
+// GitHub billed for it. Credits are recorded wherever Copilot writes them.
 //
 // The figures are counted in four parts, because they cost and count against
 // limits very differently:
@@ -50,7 +66,9 @@ export async function usageLocations(options = {}) {
     { agent: 'codex', dir: path.join(defaultCodexHome(options), 'sessions'), account: 'default' },
     { agent: 'codex', dir: path.join(defaultCodexHome(options), 'archived_sessions'), account: 'default' },
     // Copilot CLI keeps one folder per session; only its event log has usage.
-    { agent: 'copilot', dir: copilotSessionStateDir(options), account: 'default', include: isCopilotEventsFile }
+    { agent: 'copilot', dir: copilotSessionStateDir(options), account: 'default', include: isCopilotEventsFile },
+    { agent: 'copilot', kind: 'copilot-store', path: path.join(copilotDataHome(options), 'session-store.db'), account: 'default' },
+    { agent: 'copilot', kind: 'vscode-chat', account: 'default' }
   ];
   for (const account of accounts) {
     if (account.provider === 'claude') {
@@ -74,8 +92,11 @@ export async function usageStorageProblems(options = {}) {
 }
 
 function emptyIndex() {
-  return { version: INDEX_VERSION, tzOffsetMinutes: new Date().getTimezoneOffset(), files: {}, labels: {} };
+  return { version: INDEX_VERSION, tzOffsetMinutes: new Date().getTimezoneOffset(), files: {}, labels: {}, stores: {} };
 }
+
+// Copilot CLI logs read before AI Credits were recorded are read again, once.
+const COPILOT_LOG_FORMAT = 2;
 
 export async function readUsageIndex(options = {}) {
   const file = usageIndexPath(options);
@@ -87,6 +108,10 @@ export async function readUsageIndex(options = {}) {
     if (index?.version !== INDEX_VERSION || index.tzOffsetMinutes !== new Date().getTimezoneOffset()) return emptyIndex();
     index.files ||= {};
     index.labels ||= {};
+    index.stores ||= {};
+    for (const [file, entry] of Object.entries(index.files)) {
+      if (entry?.agent === 'copilot' && !entry.source && entry.format !== COPILOT_LOG_FORMAT) delete index.files[file];
+    }
     return index;
   } catch {
     return emptyIndex();
@@ -103,19 +128,34 @@ export async function scanUsage(options = {}) {
   const seen = new Set();
   const stats = { files: 0, read: 0, bytes: 0 };
 
+  index.stores ||= {};
   for (const location of locations) {
     if (location.label) index.labels[location.account] = location.label;
-    for (const file of await listJsonl(location.dir, options)) {
+    if (location.kind === 'copilot-store') {
+      await scanCopilotStore(index, location, seen, stats, options);
+      continue;
+    }
+    const files = location.kind === 'vscode-chat' ? await listVscodeChatFiles(options) : await listJsonl(location.dir, options);
+    for (const file of files) {
       if (location.include && !location.include(file.path, location.dir)) continue;
       options.signal?.throwIfAborted();
       seen.add(file.path);
       stats.files++;
       let entry = index.files[file.path];
       if (entry && entry.size === file.size && entry.mtimeMs === file.mtimeMs) continue;
+      // The editor rewrites a chat rather than appending to it, so a changed
+      // one is read whole.
+      if (location.kind === 'vscode-chat') {
+        index.files[file.path] = await readVscodeChatUsage(file, location, options);
+        stats.read++;
+        stats.bytes += file.size;
+        continue;
+      }
       // A compressed chat is rewritten whole rather than appended to, so a
       // changed one is read again from the start.
       if (!entry || file.size < entry.offset || entry.agent !== location.agent || isZstdTranscript(file.path)) {
         entry = { agent: location.agent, account: location.account, offset: 0, state: {}, buckets: {} };
+        if (location.agent === 'copilot') entry.format = COPILOT_LOG_FORMAT;
       }
       entry.account = location.account;
       let consumed;
@@ -136,6 +176,7 @@ export async function scanUsage(options = {}) {
     }
   }
   for (const known of Object.keys(index.files)) if (!seen.has(known)) delete index.files[known];
+  preferCopilotStore(index);
 
   // Codex keeps its chat names outside the transcript, keyed by thread id.
   const names = await readCodexThreadNames({
@@ -245,7 +286,8 @@ function localHourKey(iso) {
 //   [4] calls
 //   [5] resent      estimated previously processed input, not a provider fact
 //   [6] resentAfterPause  the part of resent that followed a pause
-function addUsage(entry, at, model, usage, sign = 1, calls = 1) {
+//   [7] credits     GitHub AI Credits billed, where Copilot recorded them
+function addUsage(entry, at, model, usage, sign = 1, calls = 1, credits = 0) {
   const hour = localHourKey(at);
   if (!hour) return undefined;
   const key = `${hour}|${model || 'unknown'}`;
@@ -257,6 +299,7 @@ function addUsage(entry, at, model, usage, sign = 1, calls = 1) {
   bucket[4] += sign * calls;
   bucket[5] = (bucket[5] || 0) + sign * (usage.resent || 0);
   bucket[6] = (bucket[6] || 0) + sign * (usage.resentAfterPause || 0);
+  if (credits) bucket[7] = (bucket[7] || 0) + sign * credits;
   return key;
 }
 
@@ -462,7 +505,7 @@ function parseCopilotLine(entry, line) {
     }
     if (!entry.state.records) {
       // Records supersede the session totals counted before them.
-      for (const counted of entry.state.shutdowns || []) addUsage(entry, counted.at, counted.model, counted.parts, -1, counted.calls);
+      for (const counted of entry.state.shutdowns || []) addUsage(entry, counted.at, counted.model, counted.parts, -1, counted.calls, counted.credits || 0);
       entry.state.shutdowns = [];
       entry.state.records = true;
     }
@@ -477,7 +520,7 @@ function parseCopilotLine(entry, line) {
   const totals = (entry.state.totals ||= {});
   for (const [model, metric] of Object.entries(metrics)) {
     const usage = metric?.usage || {};
-    const now = [num(usage.inputTokens), num(usage.outputTokens), num(usage.cacheReadTokens), num(usage.cacheWriteTokens), num(metric?.requests?.count)];
+    const now = [num(usage.inputTokens), num(usage.outputTokens), num(usage.cacheReadTokens), num(usage.cacheWriteTokens), num(metric?.requests?.count), num(metric?.totalNanoAiu)];
     const before = totals[model];
     const grew = before && now.every((value, i) => value >= (before[i] || 0));
     const delta = grew ? now.map((value, i) => value - (before[i] || 0)) : now;
@@ -485,8 +528,9 @@ function parseCopilotLine(entry, line) {
     if (delta.every((value) => value === 0)) continue;
     const parts = copilotParts({ inputTokens: delta[0], outputTokens: delta[1], cacheReadTokens: delta[2], cacheWriteTokens: delta[3] });
     const calls = Math.max(1, delta[4]);
-    addUsage(entry, at, model, parts, 1, calls);
-    (entry.state.shutdowns ||= []).push({ at, model, parts, calls });
+    const credits = delta[5] / 1e9;
+    addUsage(entry, at, model, parts, 1, calls, credits);
+    (entry.state.shutdowns ||= []).push({ at, model, parts, calls, credits });
     if (entry.state.shutdowns.length > 64) entry.state.shutdowns.shift();
     noteCopilotCall(entry, at);
   }
@@ -508,6 +552,167 @@ function copilotParts(usage) {
 // "heaviest chats" list leaves Copilot sessions out rather than guess.
 function noteCopilotCall(entry, at) {
   entry.lastCallAt = at;
+}
+
+// One editor chat: every Copilot request that recorded what it used. A chat
+// Copilot's agent host ran is also in Copilot CLI's session folder, which
+// records it in full, so that copy counts and this one does not.
+async function readVscodeChatUsage(file, location, options) {
+  const entry = { agent: 'copilot', account: location.account, source: 'vscode-chat', offset: file.size, size: file.size, mtimeMs: file.mtimeMs, state: {}, buckets: {} };
+  let chat;
+  try {
+    chat = await readVscodeChat(file.path);
+  } catch {
+    // Unreadable now, perhaps mid-write; read again once it changes.
+    return entry;
+  }
+  const sessionId = typeof chat.sessionId === 'string' && /^[\w-]+$/.test(chat.sessionId) ? chat.sessionId : undefined;
+  if (sessionId) {
+    entry.sessionId = sessionId;
+    if (await pathExists(path.join(copilotSessionStateDir(options), sessionId))) return entry;
+  }
+  entry.cwd = await vscodeWorkspaceFolder(file.workspaceDir);
+  const title = vscodeChatTitle(chat).trim();
+  if (title) entry.title = title.split(/\r?\n/)[0].slice(0, 160);
+  const fallbackAt = new Date(Number.isFinite(chat.lastMessageDate) ? chat.lastMessageDate : file.mtimeMs).toISOString();
+  for (const request of copilotRequests(chat)) {
+    const usage = vscodeChatRequestUsage(request);
+    if (!usage) continue;
+    const at = usage.at || fallbackAt;
+    usage.rows.forEach((row, i) => addUsage(entry, at, row.model, row.parts, 1, i === 0 ? 1 : 0, i === 0 ? usage.credits || 0 : 0));
+    if (!entry.lastCallAt || at > entry.lastCallAt) entry.lastCallAt = at;
+  }
+  return entry;
+}
+
+// Copilot CLI's log of model calls, one entry per session. Read again whole
+// whenever the database or its write-ahead log changes. A database this
+// Node.js cannot open, or whose layout is older than per-call output counts,
+// leaves the sessions to their totals in events.jsonl.
+const STORE_COLUMNS = 'e.session_id, e.model, e.input_tokens, e.output_tokens, e.cache_read_tokens, e.cache_write_tokens, e.total_nano_aiu, e.created_at';
+const STORE_SELECTS = [
+  `SELECT ${STORE_COLUMNS}, s.cwd AS cwd FROM assistant_usage_events e LEFT JOIN sessions s ON s.id = e.session_id ORDER BY e.id`,
+  `SELECT ${STORE_COLUMNS} FROM assistant_usage_events e ORDER BY e.id`
+];
+
+async function scanCopilotStore(index, location, seen, stats, options) {
+  const prefix = `${location.path}#`;
+  const known = Object.keys(index.files).filter((key) => key.startsWith(prefix));
+  const keep = () => known.forEach((key) => seen.add(key));
+  const signature = await storeSignature(location.path);
+  if (!signature) {
+    delete index.stores[location.path];
+    return;
+  }
+  if (index.stores[location.path] === signature) return keep();
+  const rows = await readCopilotStore(location.path, options);
+  // Busy: Copilot is writing. What was read last time stands until next pass.
+  if (rows === 'busy') return keep();
+  delete index.stores[location.path];
+  for (const key of known) delete index.files[key];
+  if (!rows) return;
+  const entries = new Map();
+  for (const row of rows) {
+    if (!row.session_id) continue;
+    const sessionId = String(row.session_id);
+    let entry = entries.get(sessionId);
+    if (!entry) {
+      entry = { agent: 'copilot', account: location.account, source: 'copilot-store', sessionId, offset: 0, size: 0, mtimeMs: 0, state: {}, buckets: {} };
+      if (typeof row.cwd === 'string' && row.cwd) entry.cwd = row.cwd;
+      entries.set(sessionId, entry);
+    }
+    const at = storeTime(row.created_at) || entry.lastCallAt;
+    if (!at) continue;
+    const nanoAiu = Number(row.total_nano_aiu);
+    const parts = copilotParts({
+      inputTokens: Number(row.input_tokens),
+      outputTokens: Number(row.output_tokens),
+      cacheReadTokens: Number(row.cache_read_tokens),
+      cacheWriteTokens: Number(row.cache_write_tokens)
+    });
+    addUsage(entry, at, row.model ? String(row.model) : 'unknown', parts, 1, 1, Number.isFinite(nanoAiu) && nanoAiu > 0 ? nanoAiu / 1e9 : 0);
+    if (!entry.lastCallAt || at > entry.lastCallAt) entry.lastCallAt = at;
+  }
+  for (const [sessionId, entry] of entries) {
+    index.files[prefix + sessionId] = entry;
+    seen.add(prefix + sessionId);
+  }
+  index.stores[location.path] = signature;
+  stats.read++;
+}
+
+async function storeSignature(file) {
+  const stat = async (target) => {
+    try {
+      const info = await fs.stat(target);
+      return `${info.size}:${info.mtimeMs}`;
+    } catch {
+      return '';
+    }
+  };
+  const main = await stat(file);
+  return main ? `${main}|${await stat(`${file}-wal`)}` : undefined;
+}
+
+// Opened read-only. While Copilot has the database open its write-ahead log
+// exists and is read too; otherwise the file is opened as immutable, which
+// creates nothing beside it.
+async function readCopilotStore(file, options) {
+  const sqlite = options.sqlite === null ? undefined : options.sqlite || (await loadSqlite());
+  if (!sqlite?.DatabaseSync) return undefined;
+  let db;
+  try {
+    if (await pathExists(`${file}-wal`)) {
+      db = new sqlite.DatabaseSync(file, { readOnly: true });
+    } else {
+      const url = pathToFileURL(file);
+      url.searchParams.set('immutable', '1');
+      db = new sqlite.DatabaseSync(url.href, { readOnly: true });
+    }
+    for (const select of STORE_SELECTS) {
+      try {
+        return db.prepare(select).all();
+      } catch (error) {
+        if (!/no such (table|column)/i.test(String(error?.message))) throw error;
+        if (/no such table: assistant_usage_events/i.test(String(error?.message))) return undefined;
+      }
+    }
+    return undefined;
+  } catch (error) {
+    return /busy|locked/i.test(String(error?.message)) ? 'busy' : undefined;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+// Copilot writes ISO times; SQLite's own default has no zone and is UTC.
+function storeTime(value) {
+  if (typeof value !== 'string' || !value) return undefined;
+  const text = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value;
+  const time = Date.parse(text);
+  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+}
+
+// A session the database logged call by call counts from there; its totals in
+// events.jsonl would count it again.
+function preferCopilotStore(index) {
+  const stored = new Map();
+  for (const entry of Object.values(index.files)) if (entry.source === 'copilot-store' && entry.sessionId) stored.set(entry.sessionId, entry);
+  for (const entry of Object.values(index.files)) {
+    if (entry.agent !== 'copilot' || entry.source) continue;
+    const store = entry.sessionId ? stored.get(entry.sessionId) : undefined;
+    if (store) {
+      entry.supersededBy = 'copilot-store';
+      store.cwd ||= entry.cwd;
+      store.title ||= entry.title;
+    } else {
+      delete entry.supersededBy;
+    }
+  }
 }
 
 // Codex reports input including what was served from the cache.
@@ -538,7 +743,7 @@ function sameCodexUsage(a, b) {
 // `total` is their sum. The legacy `work` field excludes cache reads; neither
 // it nor the residual `newInput` field measures useful work or productivity.
 
-const zero = () => ({ fresh: 0, cacheWrite: 0, cacheRead: 0, output: 0, calls: 0, work: 0, resent: 0, resentAfterPause: 0, newInput: 0, total: 0 });
+const zero = () => ({ fresh: 0, cacheWrite: 0, cacheRead: 0, output: 0, calls: 0, work: 0, resent: 0, resentAfterPause: 0, newInput: 0, total: 0, credits: 0 });
 function accumulate(target, bucket) {
   const resent = bucket[5] || 0;
   target.fresh += bucket[0];
@@ -551,6 +756,7 @@ function accumulate(target, bucket) {
   target.resentAfterPause += bucket[6] || 0;
   target.newInput += bucket[0] + bucket[1] - resent;
   target.total += bucket[0] + bucket[1] + bucket[2] + bucket[3];
+  target.credits += bucket[7] || 0;
 }
 
 function dayKey(date) {
@@ -585,6 +791,7 @@ export function summarizeUsage(index, options = {}) {
   if (max) {
     let first;
     for (const entry of Object.values(index.files || {})) {
+      if (entry.supersededBy) continue;
       for (const key of Object.keys(entry.buckets || {})) {
         const day = key.slice(0, 10);
         if (!first || day < first) first = day;
@@ -622,7 +829,7 @@ export function summarizeUsage(index, options = {}) {
   const sessions = [];
   for (const [file, entry] of Object.entries(index.files || {})) {
     const agent = entry.agent;
-    if (!USAGE_AGENTS.includes(agent)) continue;
+    if (!USAGE_AGENTS.includes(agent) || entry.supersededBy) continue;
     const inRange = zero();
     for (const [key, bucket] of Object.entries(entry.buckets || {})) {
       const [hour, model] = key.split('|');

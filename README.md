@@ -88,7 +88,7 @@ turntrail discover --provider claude            # find native Claude Code sessio
 turntrail import-native --provider claude --last # import the most recent one
 turntrail import-native --provider gemini --last # Gemini CLI also works
 turntrail import-native --provider cursor --last # as does Cursor Agent
-turntrail import-native --provider copilot --last # and GitHub Copilot CLI
+turntrail import-native --provider copilot --last # and GitHub Copilot, CLI or editor chat
 turntrail snapshot                              # capture git + file state
 turntrail export --to codex                     # write a handoff for Codex
 ```
@@ -329,8 +329,9 @@ added GitHub account's AI Credits (or premium requests on annual plans), chat an
 allowances. Accounts come from logins already there - Copilot CLI's own, the GitHub CLI's, a token
 variable - or from the editor's GitHub sign-in, so there is usually nothing to sign in to. Turntrail
 reads the token for each usage read and stores no Copilot credential. It does not switch Copilot
-accounts. Copilot CLI chats also count in Usage Statistics and can be handed off from the Sessions
-list. See the [extension README](packages/vscode/README.md#github-copilot) for details. From a
+accounts. Copilot's chats, from Copilot CLI and from Copilot Chat in VS Code and the editors built on
+it, also count in Usage Statistics, with the AI Credits GitHub billed where Copilot recorded them, and
+can be handed off from the Sessions list. See the [extension README](packages/vscode/README.md#github-copilot) for details. From a
 terminal, `turntrail account add-copilot` adds one and `turntrail accounts --provider copilot` lists
 them.
 

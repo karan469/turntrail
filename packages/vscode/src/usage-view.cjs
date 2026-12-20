@@ -346,6 +346,9 @@ function until(iso) {
   const days = Math.floor(hours / 24);
   return days + 'd' + (hours % 24 ? ' ' + (hours % 24) + 'h' : '');
 }
+function credits(n) {
+  return n >= 100 ? Math.round(n).toLocaleString('en-US') : n.toFixed(n >= 10 ? 1 : 2);
+}
 function niceMax(max) {
   if (max <= 0) return 1;
   const power = Math.pow(10, Math.floor(Math.log10(max)));
@@ -439,12 +442,14 @@ function tiles(summary) {
     const w = summary.windows[agent.id];
     const range = summary.daily.reduce(function (sum, p) { return sum + p[agent.id].total; }, 0);
     const rangeOut = summary.daily.reduce(function (sum, p) { return sum + p[agent.id].output; }, 0);
+    const rangeCredits = summary.daily.reduce(function (sum, p) { return sum + (p[agent.id].credits || 0); }, 0);
     const label = summary.range && summary.range.max ? 'All time' : summary.days + ' days';
     return '<div class="agent"><div class="agent-head"><span class="swatch ' + agent.cls + '"></span>' + esc(agent.name) + '</div>' +
       '<div class="stats">' +
         '<div><div class="stat-label">Today</div><div class="stat-value">' + fmt(w.today.total) + '</div><div class="stat-sub">' + fmt(w.today.output) + ' written</div></div>' +
         '<div><div class="stat-label">Per hour</div><div class="stat-value">' + fmt(summary.burnPerHour[agent.id]) + '</div><div class="stat-sub">last 24h</div></div>' +
-        '<div><div class="stat-label">' + label + '</div><div class="stat-value">' + fmt(range) + '</div><div class="stat-sub">' + fmt(rangeOut) + ' written</div></div>' +
+        '<div><div class="stat-label">' + label + '</div><div class="stat-value">' + fmt(range) + '</div><div class="stat-sub">' + fmt(rangeOut) + ' written' +
+          (rangeCredits > 0 ? ' \u00B7 <span title="AI Credits GitHub billed, where Copilot recorded them">' + credits(rangeCredits) + ' AI Credits</span>' : '') + '</div></div>' +
       '</div></div>';
   }).join('') + '</div>';
 }
@@ -714,7 +719,8 @@ function render() {
     '<p><b>Output</b> is what the agent wrote, reasoning included. <b>Other input</b> is uncached input outside the reprocessing estimate; it can include new or repeated content. ' +
     '<b>Estimated reprocessed context</b> is inferred from large requests with mostly uncached input and an earlier large request. New content can look similar. Gaps longer than five minutes are noted, but do not prove cache expiry. ' +
     '<b>Cache reads</b> are input tokens the provider reports as served from cache. Idle time alone records no token usage; another request is needed.</p>' +
-    '<p>Providers do not publish how subscription limits weigh these parts; <b>Limits at this pace</b> uses the usage they report. Counts come from the chats Claude Code and Codex write on this machine; nothing is sent anywhere.' +
+    '<p>Providers do not publish how subscription limits weigh these parts; <b>Limits at this pace</b> uses the usage they report. Counts come from the chats Claude Code, Codex and GitHub Copilot write on this machine; nothing is sent anywhere. ' +
+    'Copilot Chat in the editor records tokens only in chats from early 2026 on, and before Copilot Chat 0.69 only for the last model call of each request. <b>AI Credits</b> are what GitHub billed, where Copilot recorded it.' +
     (summary.scannedAt ? ' Updated ' + new Date(summary.scannedAt).toLocaleTimeString() + '.' : '') + '</p></div>', false);
   root.innerHTML = html;
 }
