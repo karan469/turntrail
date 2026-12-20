@@ -1,7 +1,7 @@
 {
   "name": "turntrail-workspace",
   "private": true,
-  "version": "0.18.35",
+  "version": "0.18.36",
   "description": "Vendor-neutral handoff layer for continuing developer agent sessions across Codex, Claude, and other tools.",
   "type": "module",
   "workspaces": [
