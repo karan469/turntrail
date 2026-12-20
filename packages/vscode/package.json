@@ -2,7 +2,7 @@
   "name": "context-bridge-vscode",
   "displayName": "Turntrail",
   "description": "Continue developer agent sessions across Claude, Codex, Copilot and other tools, and keep several Codex, Claude and GitHub Copilot accounts with their usage in one panel.",
-  "version": "0.18.36",
+  "version": "0.18.37",
   "publisher": "turntrail",
   "license": "MIT",
   "type": "commonjs",
@@ -662,7 +662,7 @@
     }
   },
   "dependencies": {
-    "@turntrail/core": "0.18.36"
+    "@turntrail/core": "0.18.37"
   },
   "devDependencies": {
     "@types/vscode": "^1.95.0"
