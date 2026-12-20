@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureDir, pathExists } from '../fs-utils.js';
-import { accountDir, listAccounts, updateAccount } from './store.js';
+import { ensureDir, pathExists, writeFileAtomic } from '../fs-utils.js';
+import { accountDir, getAccount, listAccounts, updateAccount } from './store.js';
 import { refreshCodexToken } from './codex-oauth.js';
-import { renewLogin } from './renewals.js';
+import { assertRefreshTokenUnspent, renewLogin, tokenFingerprint } from './renewals.js';
 import { validateCodexCredentialPayload } from './provider-contracts.js';
 import { assertAgentStopped, listAgentProcesses, matchingAgentProcesses } from './processes.js';
 import { sameAccountIdentity, withUniqueAccountIdentity } from './identity.js';
@@ -122,6 +122,7 @@ async function importCodexAuthUnlocked(accountId, sourceHome, options) {
   }
   return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, sourceAuth, async () => {
     await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, sourceAuth, options);
+    await assertRefreshTokenUnspent(accountId, sourceAuth.refreshToken, options);
     const target = codexHome(accountId, options);
     await ensureDir(target);
     await replaceCredential(codexAuthPath(target), snapshot.bytes, options);
@@ -132,6 +133,12 @@ async function importCodexAuthUnlocked(accountId, sourceHome, options) {
 // Sixty seconds of slack, matching the Claude path: a token that lapses while
 // the request is in flight is indistinguishable from one already dead.
 const EXPIRY_SKEW_MS = 60 * 1000;
+
+// How long before a Codex access token expires to renew it proactively during a
+// usage check. OpenAI does not publish a fixed refresh-token lifetime, so this
+// is based on the access token's own JWT expiry rather than an assumed login
+// lifetime. The active account remains owned by the official Codex process.
+export const CODEX_PROACTIVE_REFRESH_MS = 3 * 24 * 60 * 60 * 1000;
 
 // Read the expiry out of an access token. It is a JWT whose payload carries a
 // standard `exp` in seconds; we decode, never verify, since this only decides
@@ -395,6 +402,90 @@ async function purgeActiveCodexAccountUnlocked(accountId, options) {
   return true;
 }
 
+// When this login was last renewed and when its access token lapses, for the
+// card. Only the access token carries an expiry: the refresh token is opaque
+// and OpenAI publishes no lifetime for it, so none is claimed here.
+export async function codexLoginTimeline(accountId, options = {}) {
+  let auth = await readCodexAuth(codexHome(accountId, options));
+  if (!auth?.accessToken || !auth.refreshToken || auth.apiKey) return undefined;
+  // Codex renews the account it is using in its own home; the managed copy
+  // catches up only when Turntrail syncs it, so read the live one for that.
+  const live = await readCodexAuth(defaultCodexHome(options)).catch(() => null);
+  if (live?.accessToken && live.refreshToken && sameCodexIdentity(live, auth)) auth = live;
+  const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
+  const expiresAt = codexAccessTokenExpiry(auth.accessToken);
+  return {
+    renewedAt: iso(Date.parse(auth.lastRefresh || '')),
+    expiresAt: iso(expiresAt),
+    // The earliest a usage read or maintenance here renews an idle account.
+    renewsAfter: iso(expiresAt - CODEX_PROACTIVE_REFRESH_MS)
+  };
+}
+
+// Hand this account's login to another machine.
+//
+// A refresh token is single-use, so one login cannot stay in use on two
+// machines: whichever renews first strands the other, and the stranded copy's
+// next renewal can make OpenAI end the login everywhere. So this moves rather
+// than copies. It renews first when no Codex client could race it, which proves
+// the login still works and gives the other machine the longest window, writes
+// the result to `destination`, then deletes the managed copy so nothing here -
+// a usage read, maintenance, a switch, a Turntrail terminal - can renew it
+// again. A backup is kept like every other replaced credential. Signing in
+// again, or bringing the login back with "Paste an existing login", clears the
+// moved marker.
+export async function moveCodexLogin(accountId, destination, options = {}) {
+  return withCredentialTransaction(CODEX_PROVIDER, () => moveCodexLoginUnlocked(accountId, destination, options), options);
+}
+
+async function moveCodexLoginUnlocked(accountId, destination, options) {
+  const account = await getAccount(accountId, options);
+  if (!account || account.provider !== CODEX_PROVIDER) throw new Error('Choose an existing Codex account to move.');
+  const home = codexHome(accountId, options);
+  const file = codexAuthPath(home);
+  const before = await readCodexSnapshot(home);
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, before.auth, options);
+  if (!before.auth?.accessToken && !before.auth?.apiKey) throw new Error('This account has no saved login to move.');
+  if (before.auth.apiKey) {
+    throw new Error('An API-key login has no refresh token, so it can be copied to another machine as it is. Nothing was moved.');
+  }
+  if (!before.auth.refreshToken) throw new Error('This login has no refresh token, so it cannot be renewed on another machine. Sign in there instead.');
+  if (path.resolve(destination) === path.resolve(file)) throw new Error('Choose a location outside the account folder.');
+  if (await isActiveCodexAccount(accountId, options)) {
+    throw new Error('Codex on this machine is signed in as this account and would keep renewing it. Switch Codex to another account first. Nothing was moved.');
+  }
+
+  let renewed = false;
+  if (!options.offline && matchingAgentProcesses(CODEX_PROVIDER, await listAgentProcesses(options)).length === 0) {
+    await ensureCodexAccessToken(accountId, { ...options, forceRefresh: true });
+    renewed = true;
+  }
+
+  const snapshot = await readCodexSnapshot(home);
+  await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, snapshot.auth, options);
+  assertSameCredentialIdentity(CODEX_PROVIDER, before.auth, snapshot.auth);
+  await backupCredential(file, options, snapshot.bytes);
+  await writeFileAtomic(destination, snapshot.bytes, { mode: 0o600 });
+  if (!equalBytes(await fs.readFile(destination), snapshot.bytes)) {
+    throw new Error('The saved file did not match the login. Nothing was moved; delete the partial file and try again.');
+  }
+  if (!equalBytes(await credentialBytes(file), snapshot.bytes)) {
+    await fs.rm(destination, { force: true });
+    throw credentialChangedError();
+  }
+  await fs.rm(file, { force: true });
+  const movedAt = new Date().toISOString();
+  await updateAccount(accountId, { movedAt }, options);
+  const expiresAt = codexAccessTokenExpiry(snapshot.auth.accessToken);
+  return {
+    destination,
+    movedAt,
+    renewed,
+    fingerprint: tokenFingerprint(snapshot.auth.refreshToken),
+    expiresAt: Number.isFinite(expiresAt) ? new Date(expiresAt).toISOString() : undefined
+  };
+}
+
 // auth.json is a live credential. Write it 0600 so activating an account does
 // not quietly widen its permissions; on Windows the mode is ignored, which is
 // why this is best-effort rather than load-bearing.
@@ -442,6 +533,7 @@ async function importCodexAuthTextUnlocked(accountId, text, options) {
   const incoming = codexCredentialAuth(value);
   return withUniqueAccountIdentity(accountId, CODEX_PROVIDER, incoming, async () => {
     await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
+    await assertRefreshTokenUnspent(accountId, incoming.refreshToken, options);
     const home = await ensureCodexHome(accountId, options);
     await replaceCredential(codexAuthPath(home), `${JSON.stringify(value, null, 2)}\n`, options, options.expectedCredentialBytes);
     return recordCodexAccountIdentity(accountId, options);
@@ -469,7 +561,8 @@ async function recordCodexAccountIdentity(accountId, options) {
   const signedInAt = new Date().toISOString();
   await updateAccount(
     accountId,
-    identityPatch(auth, { signedInAt }),
+    // A login brought back after a move makes the account usable here again.
+    { ...identityPatch(auth, { signedInAt }), movedAt: undefined },
     options
   );
   return auth;

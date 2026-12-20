@@ -104,6 +104,7 @@ export {
   codexAuthPath,
   codexEnv,
   codexHome,
+  codexLoginTimeline,
   decodeJwtClaims,
   defaultCodexHome,
   ensureCodexAccessToken,
@@ -114,6 +115,7 @@ export {
   parseCodexAuthText,
   purgeActiveCodexAccount,
   isSignedIn,
+  moveCodexLogin,
   readCodexAuth,
   refreshCodexAccountIdentity,
   restoreCodexBackup,
@@ -206,7 +208,7 @@ export {
   DEFAULT_ACCOUNT_MAINTENANCE_LOCK_STALE_MS,
   DEFAULT_ACCOUNT_MAINTENANCE_LOCK_TIMEOUT_MS
 } from './accounts/maintenance.js';
-export { readRenewals, renewalJournalPath, tokenFingerprint } from './accounts/renewals.js';
+export { assertRefreshTokenUnspent, readRenewals, renewalJournalPath, tokenFingerprint } from './accounts/renewals.js';
 export { consolidateDuplicateAccount } from './accounts/identity.js';
 export {
   claudeApiHeaders,

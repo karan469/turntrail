@@ -37,6 +37,7 @@ Open the command palette and run:
 - `Turntrail: Sign In`
 - `Turntrail: Recover Account Login from Backup`
 - `Turntrail: Repair Account Login`
+- `Turntrail: Move Codex Login to Another Device`
 - `Turntrail: Switch Account`
 - `Turntrail: Undo Account Switch`
 - `Turntrail: Refresh Account Quota`
@@ -293,6 +294,13 @@ creating another connected copy. Different workspaces with the same email remain
 Codex login runs in a temporary managed directory, so a rejected or cancelled sign-in leaves the
 previous managed and machine-default credentials unchanged. Duplicate repair retains credential
 directories and backs up the registry; it never merges different OAuth sessions automatically.
+
+One login cannot stay in use on two machines, because every renewal spends its refresh token. Sign
+in separately on each machine, or hand a Codex login over with **Move** on its card: Turntrail renews
+it when no Codex client is running, saves its `auth.json` for you to copy, deletes its own copy and
+marks the card **Moved**. Each Codex card also shows when its login was last renewed, when its
+access token expires and who renews it next. Turntrail refuses a pasted or recovered copy older than
+a renewal it made itself. See [How Turntrail Keeps Logins Alive](LOGIN_RENEWAL.md#moving-a-login-to-another-machine).
 
 **Codex** delegates four sign-in methods to the official binary: browser, device code, access token,
 and API key all require `codex` on `PATH`. Turntrail spawns `codex login` with `CODEX_HOME` set and

@@ -2,7 +2,8 @@
 
 This page explains when Turntrail renews a saved Codex or Claude Code login, what a limits refresh
 does and does not do, what a card's **Repair login** button does, how background maintenance behaves,
-and what changed in 0.18.23. It reflects Turntrail 0.18.25.
+what a Codex card's login line and **Move** button do, and what changed in 0.18.23. It reflects
+Turntrail 0.18.25, plus the login line and **Move**, added after 0.18.35.
 
 ## Terms
 
@@ -90,6 +91,42 @@ rules in the table above, plus:
 A run is retried after 15 minutes when it was deferred, when another window already held the
 maintenance lock, or when the whole run failed. Otherwise the next run is 5 hours later.
 
+## The login line on a Codex card
+
+Each signed-in Codex card shows when its login was last renewed (`last_refresh` in its `auth.json`),
+when its access token expires (the token's own `exp`), and who renews it next:
+
+- **Codex renews it**: the account Codex is using. The dates come from Codex's own `auth.json`, which
+  Codex renews in place.
+- **Turntrail renews after** a date: any other account. That is 3 days before its access token
+  expires, and only while no Codex client is running, so it can be later.
+- **renewal due**: that date has passed and the next limits read or maintenance run will renew it.
+
+The refresh token is opaque and OpenAI publishes no lifetime for it, so the card never claims one.
+
+## Moving a login to another machine
+
+Every renewal spends the refresh token, here or on any machine holding the same `auth.json`, so two
+machines cannot share one login: the first to renew strands the other, and the stranded copy's next
+renewal can make OpenAI end the login on both. Sign in separately on each machine to use one account
+on both. To hand a login over, a Codex card's **Move** button:
+
+1. Refuses if Codex here is signed in as this account, or if a Codex terminal for it is open in this
+   window, because either would keep renewing it.
+2. Renews the login when no Codex client is running, which proves it still works and gives the other
+   machine the longest window. If a client is running it moves the login unrenewed.
+3. Saves the `auth.json` to a file you choose and checks the saved bytes.
+4. Backs up and deletes Turntrail's own copy, so no limits read, maintenance run, switch or terminal
+   here can renew it again, and marks the card **Moved**.
+
+A moved card offers **Sign in again**, which also accepts the login back with **Paste an existing
+login** once the other machine has stopped using it. **Recover from backup** is refused for it.
+
+Separately, pasting or recovering a copy of a login older than a renewal Turntrail made of it is
+refused, because that copy's refresh token is spent (`LOGIN_ALREADY_RENEWED` in the renewal log's
+terms: its fingerprint appears as a `from` of a `renewed` or `dead` entry). Renewals made by Codex
+itself or on another machine are not in the log, so those stale copies cannot be caught.
+
 ## What changed in 0.18.23
 
 0.18.23 did not change *when* Turntrail renews. It changed *how* it renews.
@@ -157,5 +194,7 @@ the answer arrived. That case is worth knowing about if the next renewal is refu
 - `packages/core/src/accounts/codex-oauth.js` and `claude-oauth.js`: the renewal requests and how
   refusals are read.
 - `packages/vscode/src/account-maintenance.cjs`: the 5-hour schedule and the 15-minute retry.
+- `codexLoginTimeline` and `moveCodexLogin` in `packages/core/src/accounts/codex.js`, and
+  `assertRefreshTokenUnspent` in `renewals.js`: the login line, **Move**, and the stale-copy check.
 - `repairAccountLogin` in `packages/vscode/src/extension.cjs`: the card's **Repair login**, which runs
   maintenance for one account (`maintainAccounts({ accountIds })`).

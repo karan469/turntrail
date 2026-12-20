@@ -281,3 +281,52 @@ test('keyboard reordering uses the same persisted move and refreshes the authori
   await assert.rejects(()=>store.moveAccount('one','two',true),/Registry changed/);
   assert.equal(refreshed,1);
 });
+
+const LOGIN = {
+  renewedAt: new Date(Date.now() - 86400000 * 1.5).toISOString(),
+  expiresAt: new Date(Date.now() + 86400000 * 8).toISOString(),
+  renewsAfter: new Date(Date.now() + 86400000 * 5).toISOString()
+};
+
+test('a Codex card shows one quiet login line and offers to move an idle login', async () => {
+  const p = await page();
+  const row = { id: 'idle', label: 'Idle', provider: 'codex', signedIn: true, active: false, login: LOGIN,
+    windows: [], health: { label: 'Healthy', tone: 'ok' } };
+  const html = vm.runInContext('renderRow(' + JSON.stringify(row) + ')', p.context);
+  assert.match(html, /<div class="login" title="[^"]*no published lifetime[^"]*">Renewed [^<]+ · valid to [^<]+ · Turntrail renews after [^<]+<\/div>/);
+  assert.match(html, /data-ask="move-idle"[^>]*>Move</);
+  assert.match(html, /id="confirm-move-idle" hidden>.*Move this login to another device\?.*data-act="moveLogin"[^>]*>Save auth\.json…/);
+
+  const active = vm.runInContext('renderRow(' + JSON.stringify({ ...row, active: true }) + ')', p.context);
+  assert.match(active, /Codex renews it/);
+  assert.doesNotMatch(active, /data-ask="move-/);
+
+  const due = vm.runInContext('renderRow(' + JSON.stringify({ ...row,
+    login: { ...LOGIN, renewsAfter: new Date(Date.now() - 1000).toISOString() } }) + ')', p.context);
+  assert.match(due, /renewal due/);
+
+  const apiKey = vm.runInContext('renderRow(' + JSON.stringify({ ...row, login: undefined }) + ')', p.context);
+  assert.doesNotMatch(apiKey, /class="login"|data-ask="move-/);
+  const claude = vm.runInContext('renderRow(' + JSON.stringify({ ...row, provider: 'claude' }) + ')', p.context);
+  assert.doesNotMatch(claude, /data-ask="move-/);
+});
+
+test('a moved card says so and offers only a new sign-in or removal', async () => {
+  const p = await page();
+  const row = { id: 'gone', label: 'Gone', provider: 'codex', signedIn: false, movedAt: new Date().toISOString(),
+    windows: [], health: { label: 'Moved', tone: 'neutral' } };
+  const html = vm.runInContext('renderRow(' + JSON.stringify(row) + ')', p.context);
+  assert.match(html, /Moved<\/b> &middot; to another device · /);
+  assert.match(html, /data-act="signin"[^>]*>Sign in again/);
+  assert.doesNotMatch(html, /data-act="recover"|data-act="switch"|data-ask="move-|class="login"/);
+});
+
+test('the move button runs the move command for that account', async () => {
+  const { view, message } = fakeView();
+  await new AccountsWebview(fakeStore({ sections: [] })).resolveWebviewView(view);
+  executed.length = 0;
+  message({ type: 'moveLogin', id: 'idle', provider: 'codex' });
+  assert.deepEqual(executed.map(call => [call[0], call[1].accountId, call[1].confirmed]), [
+    ['turntrail.moveAccountLogin', 'idle', true]
+  ]);
+});

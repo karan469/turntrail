@@ -60,6 +60,28 @@ export async function deadLogin(accountId, refreshToken, options = {}) {
   return entry ? { at: entry.finishedAt || entry.at, reason: entry.reason, message: entry.message } : undefined;
 }
 
+// Refuse to save a copy of this login that is older than a renewal Turntrail
+// already made of it here. That copy's refresh token is spent: the provider
+// treats presenting it again as token reuse and can end the login everywhere,
+// including on the machine that holds the current copy. A token the provider
+// has already refused is refused here too. Renewals made by Codex or Claude
+// Code themselves, or on another machine, are not recorded, so this catches
+// only the copies Turntrail can prove are stale.
+export async function assertRefreshTokenUnspent(accountId, refreshToken, options = {}) {
+  const fingerprint = tokenFingerprint(refreshToken);
+  if (!fingerprint) return;
+  const renewals = await readRenewals(accountId, options);
+  const spent = renewals.findLast((item) => item.from === fingerprint && (item.outcome === 'renewed' || item.outcome === 'dead'));
+  if (!spent) return;
+  const when = String(spent.finishedAt || spent.at || '').slice(0, 10);
+  const error = new Error(spent.outcome === 'dead'
+    ? 'The provider already refused this login\'s refresh token, so this copy cannot work. Sign in again. Nothing was changed.'
+    : `This is an older copy of the login: Turntrail renewed it here${when ? ` on ${when}` : ''}, which spent this copy's refresh token. ` +
+      'Using it could make the provider end the login on every machine. Bring the newest copy instead, or sign in again. Nothing was changed.');
+  error.code = 'LOGIN_ALREADY_RENEWED';
+  throw error;
+}
+
 export function deadLoginError(dead) {
   const error = new Error(dead.message || 'This login can no longer be renewed. Sign in again.');
   error.code = 'AUTH_EXPIRED';

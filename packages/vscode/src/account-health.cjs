@@ -10,12 +10,14 @@ const HEALTH = Object.freeze({
   exhausted: { id: 'limit-reached', label: 'Limit reached', tone: 'crit', selectionRank: 0 },
   subscription: { id: 'subscription-unavailable', label: 'Subscription unavailable', tone: 'crit', selectionRank: 0 },
   repair: { id: 'needs-repair', label: 'Repair required', tone: 'crit', selectionRank: 0 },
-  signin: { id: 'needs-sign-in', label: 'Sign in required', tone: 'crit', selectionRank: 0 }
+  signin: { id: 'needs-sign-in', label: 'Sign in required', tone: 'crit', selectionRank: 0 },
+  moved: { id: 'moved', label: 'Moved', tone: 'neutral', selectionRank: 0 }
 });
 
 function classifyAccountHealth(row, options = {}) {
   if (row?.identityMismatch) return HEALTH.mismatch;
   if (row?.requiresRevalidation) return HEALTH.repair;
+  if (row?.movedAt && !row?.signedIn) return HEALTH.moved;
   if (row?.requiresSignIn || !row?.signedIn) return HEALTH.signin;
   if (row?.usageAccessFailure) return HEALTH.subscription;
   if (row?.limitReached || row?.remaining === 0) return HEALTH.exhausted;

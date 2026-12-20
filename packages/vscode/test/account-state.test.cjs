@@ -318,3 +318,31 @@ test('account summary reports readiness and comparable limit families without po
   assert.equal('total' in summary, false);
   assert.equal('average' in summary, false);
 });
+
+test('signed-in Codex rows carry their login timeline; a moved account is Moved, not Sign in required', async () => {
+  const accounts = [
+    { id: 'here', provider: 'codex', label: 'Here' },
+    { id: 'gone', provider: 'codex', label: 'Gone', movedAt: '2026-12-16T10:00:00.000Z' }
+  ];
+  const timeline = { renewedAt: '2026-12-15T13:32:19.000Z', expiresAt: '2026-12-25T13:32:19.000Z', renewsAfter: '2026-12-22T13:32:19.000Z' };
+  const store = new AccountsStore(async () => ({
+    listAccounts: async ({ provider } = {}) => provider === 'codex' ? accounts : [],
+    activeCodexAccountId: async () => undefined,
+    activeClaudeAccountId: async () => undefined,
+    isSignedIn: async (id) => id === 'here',
+    isClaudeSignedIn: async () => false,
+    codexLoginTimeline: async (id) => id === 'here' ? timeline : undefined,
+    resumesAt: () => undefined
+  }));
+  const model = await store.viewModel();
+  const section = model.sections.find(item => item.id === 'codex');
+  const [here, gone] = section.rows;
+  assert.deepEqual(here.login, timeline);
+  assert.equal(here.movedAt, undefined);
+  assert.equal(gone.login, undefined);
+  assert.equal(gone.movedAt, accounts[1].movedAt);
+  assert.equal(gone.health.id, 'moved');
+  assert.equal(section.summary.moved, 1);
+  assert.equal(section.summary.signIn, 0);
+  assert.equal(classifyAccountHealth({ movedAt: 'x', signedIn: true, remaining: 70 }).id, 'healthy');
+});

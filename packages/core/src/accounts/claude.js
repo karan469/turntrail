@@ -7,7 +7,7 @@ import { fetchClaudeProfile, refreshClaudeToken } from './claude-oauth.js';
 import { isProviderContractError, validateClaudeCredentialPayload } from './provider-contracts.js';
 import { assertAgentStopped } from './processes.js';
 import { carryClaudeRetention } from './claude-settings.js';
-import { renewLogin } from './renewals.js';
+import { assertRefreshTokenUnspent, renewLogin } from './renewals.js';
 import { withUniqueAccountIdentity } from './identity.js';
 import {
   assertManagedCredentialIdentity, assertSameCredentialIdentity, backupCredential, bindCredentialIdentity,
@@ -659,6 +659,7 @@ async function importClaudeAuthTextUnlocked(accountId, text, options) {
   };
   return withUniqueAccountIdentity(accountId, CLAUDE_PROVIDER, auth, async () => {
     await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, auth, options);
+    await assertRefreshTokenUnspent(accountId, auth.refreshToken, options);
     return saveClaudeAuthText(accountId, value, options);
   }, options);
 }

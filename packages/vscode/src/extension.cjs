@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const vscode = require('vscode');
 const { safeAgentCommand, safeClaudeUri } = require('./security.cjs');
 const { AccountMaintenanceScheduler, shouldOfferAccountMaintenance } = require('./account-maintenance.cjs');
@@ -113,6 +114,7 @@ async function activateExtension(context) {
     ...compatibleCommands('importClaudeAccount', () => importAccount({ provider: 'claude' })),
     ...compatibleCommands('signInAccount', (item) => signInAccount(item)),
     ...compatibleCommands('recoverAccountLogin', (item) => recoverAccountLogin(item)),
+    ...compatibleCommands('moveAccountLogin', (item) => moveAccountLogin(item)),
     ...compatibleCommands('refreshAccountQuota', (item) => refreshAccountQuota(item)),
     ...compatibleCommands('useCodexReset', (item) => useCodexReset(item)),
     ...compatibleCommands('repairAccountLogin', (item) => repairAccountLogin(item)),
@@ -682,6 +684,66 @@ async function signInAccount(item) {
 async function recoverAccountLogin(item) {
   const account = await resolveAccount(item);
   if (account) await loginPanel.recover({ provider: account.provider, accountId: account.id, label: account.label });
+}
+
+// Hand a Codex login to another machine: save its auth.json, then stop using it
+// here, so the two machines never renew the same single-use refresh token.
+async function moveAccountLogin(item) {
+  const account = await resolveAccount({ ...item, provider: 'codex' });
+  if (!account) return;
+  if (account.provider !== 'codex') throw new Error('Only Codex logins can be moved to another device.');
+  const api = await core();
+  // A Codex process started for this account renews it by itself. Terminals in
+  // other editor windows are not visible from here; core still refuses to move
+  // the login Codex on this machine is signed in as.
+  const home = samePathKey(api.codexHome(account.id));
+  const running = vscode.window.terminals.filter((terminal) => {
+    const env = terminal.creationOptions?.env;
+    return env?.CODEX_HOME && samePathKey(env.CODEX_HOME) === home;
+  });
+  if (running.length > 0) {
+    throw new Error(`Close the Codex terminal for "${account.label}" first: Codex running there keeps renewing this login. Nothing was moved.`);
+  }
+  if (!item?.confirmed) {
+    const choice = await vscode.window.showWarningMessage(
+      `Move "${account.label}" to another device?`,
+      { modal: true, detail: 'Turntrail saves its auth.json for you to copy, then stops using it here.' },
+      'Save auth.json…'
+    );
+    if (choice !== 'Save auth.json…') return;
+  }
+  const slug = String(account.label || account.id).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'account';
+  const target = await vscode.window.showSaveDialog({
+    title: `Save the "${account.label}" Codex login for the other device`,
+    defaultUri: vscode.Uri.file(path.join(os.homedir(), `codex-auth-${slug}.json`)),
+    filters: { 'Codex login': ['json'] },
+    saveLabel: 'Save login'
+  });
+  if (!target) return;
+  if (target.scheme !== 'file') throw new Error('Choose a file on this machine.');
+
+  const moved = await withProgress(`Moving the "${account.label}" login`, ({ signal }) =>
+    api.moveCodexLogin(account.id, target.fsPath, { signal }));
+  if (!moved) return;
+  await api.clearQuotaCache(account.id).catch(() => {});
+  accountsProvider.usage.delete(account.id);
+  await accountsProvider.reloadUsageOne(account.id, 'codex', { offline: true });
+
+  const validTo = moved.expiresAt ? new Date(moved.expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+  const freshness = moved.renewed
+    ? 'It was renewed first.'
+    : `It was not renewed first, because Codex is running here${validTo ? `; its access token is valid to ${validTo}` : ''}.`;
+  const choice = await vscode.window.showInformationMessage(
+    `Turntrail: saved the "${account.label}" login and stopped using it here. ${freshness} ` +
+      'Copy the file to the other device by USB or scp, not chat or email, choose it there with "Paste an existing login", then delete both copies of the file.',
+    'Reveal file'
+  );
+  if (choice === 'Reveal file') await vscode.commands.executeCommand('revealFileInOS', target);
+}
+
+function samePathKey(file) {
+  const resolved = path.resolve(String(file));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 async function openAccountTerminal(item) {
