@@ -6,13 +6,15 @@ import { accountsRoot, listAccounts } from './accounts/store.js';
 import { claudeHome, defaultClaudeHome } from './accounts/claude.js';
 import { codexHome, defaultCodexHome } from './accounts/codex.js';
 import { readCodexThreadNames } from './adapters/codex-index.js';
+import { copilotSessionStateDir, isCopilotEventsFile } from './adapters/copilot.js';
 import { checkCodexStorage } from './adapters/codex-storage.js';
 import { isZstdTranscript, openTranscript, zstdSupported } from './adapters/common.js';
 
 // Token use, read from the transcripts the agents already write.
 //
 // Nothing here reaches the network. Claude Code records the provider's usage
-// figures on every model reply; Codex records them on every turn. Turntrail
+// figures on every model reply; Codex records them on every turn; GitHub
+// Copilot CLI records per-model totals when a session ends. Turntrail
 // reads those figures from every transcript folder on the machine, the default
 // homes and each managed account's, and keeps a small index of hourly totals
 // so a later pass reads only what was appended since.
@@ -31,7 +33,8 @@ import { isZstdTranscript, openTranscript, zstdSupported } from './adapters/comm
 const INDEX_VERSION = 3;
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const CLAUDE_RECENT_IDS = 64;
-export const USAGE_AGENTS = ['claude', 'codex'];
+export const USAGE_AGENTS = ['claude', 'codex', 'copilot'];
+export const USAGE_AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot' };
 
 export function usageIndexPath(options = {}) {
   return options.usageIndexPath || path.join(accountsRoot(options), 'usage', 'usage-index.json');
@@ -45,7 +48,9 @@ export async function usageLocations(options = {}) {
   const locations = [
     { agent: 'claude', dir: path.join(defaultClaudeHome(options), 'projects'), account: 'default' },
     { agent: 'codex', dir: path.join(defaultCodexHome(options), 'sessions'), account: 'default' },
-    { agent: 'codex', dir: path.join(defaultCodexHome(options), 'archived_sessions'), account: 'default' }
+    { agent: 'codex', dir: path.join(defaultCodexHome(options), 'archived_sessions'), account: 'default' },
+    // Copilot CLI keeps one folder per session; only its event log has usage.
+    { agent: 'copilot', dir: copilotSessionStateDir(options), account: 'default', include: isCopilotEventsFile }
   ];
   for (const account of accounts) {
     if (account.provider === 'claude') {
@@ -101,6 +106,7 @@ export async function scanUsage(options = {}) {
   for (const location of locations) {
     if (location.label) index.labels[location.account] = location.label;
     for (const file of await listJsonl(location.dir, options)) {
+      if (location.include && !location.include(file.path, location.dir)) continue;
       options.signal?.throwIfAborted();
       seen.add(file.path);
       stats.files++;
@@ -239,7 +245,7 @@ function localHourKey(iso) {
 //   [4] calls
 //   [5] resent      estimated previously processed input, not a provider fact
 //   [6] resentAfterPause  the part of resent that followed a pause
-function addUsage(entry, at, model, usage, sign = 1) {
+function addUsage(entry, at, model, usage, sign = 1, calls = 1) {
   const hour = localHourKey(at);
   if (!hour) return undefined;
   const key = `${hour}|${model || 'unknown'}`;
@@ -248,7 +254,7 @@ function addUsage(entry, at, model, usage, sign = 1) {
   bucket[1] += sign * usage.cacheWrite;
   bucket[2] += sign * usage.cacheRead;
   bucket[3] += sign * usage.output;
-  bucket[4] += sign;
+  bucket[4] += sign * calls;
   bucket[5] = (bucket[5] || 0) + sign * (usage.resent || 0);
   bucket[6] = (bucket[6] || 0) + sign * (usage.resentAfterPause || 0);
   return key;
@@ -281,6 +287,7 @@ function classifyResend(entry, at, context, uncached, cached) {
 
 function parseLine(entry, line) {
   if (entry.agent === 'claude') parseClaudeLine(entry, line);
+  else if (entry.agent === 'copilot') parseCopilotLine(entry, line);
   else parseCodexLine(entry, line);
 }
 
@@ -403,6 +410,106 @@ function parseCodexLine(entry, line) {
   }
 }
 
+// GitHub Copilot CLI. Its per-call usage events are not written to disk, so
+// usage comes from the per-model totals on `session.shutdown`. A resumed
+// session writes another shutdown; recent CLIs make those totals cumulative
+// and older ones per leg, so a model whose counters all grew is counted by the
+// growth and one whose counters fell starts a new run and counts whole. Newer
+// CLIs also write a `session.usage_record` per call; a file with any of those
+// is counted from them instead, once per usage id. A session that is still
+// running, or was killed, has no totals yet.
+function parseCopilotLine(entry, line) {
+  const head = line.slice(0, 200);
+  if (head.includes('"ephemeral":true')) return;
+  const type = /"type":"([^"]+)"/.exec(head)?.[1];
+  if (type === 'session.start' || type === 'session.resume') {
+    try {
+      const data = JSON.parse(line).data || {};
+      entry.cwd ||= data.context?.cwd;
+      entry.sessionId ||= data.sessionId;
+    } catch {
+      // A malformed first line leaves the project unknown.
+    }
+    return;
+  }
+  if (type === 'user.message' && !entry.title && !line.includes('"agentId"')) {
+    try {
+      const content = JSON.parse(line).data?.content;
+      if (typeof content === 'string' && content.trim()) entry.title = content.trim().split(/\r?\n/)[0].slice(0, 160);
+    } catch {
+      // Not a readable message.
+    }
+    return;
+  }
+  if (type !== 'session.usage_record' && type !== 'session.shutdown') return;
+  let event;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const at = event.timestamp;
+  if (!at) return;
+  if (type === 'session.usage_record') {
+    const usage = event.data?.usage;
+    if (!usage) return;
+    const id = usage.accounting?.usageId || event.id;
+    const recent = (entry.state.recent ||= []);
+    if (id && recent.includes(id)) return;
+    if (id) {
+      recent.push(id);
+      if (recent.length > CLAUDE_RECENT_IDS) recent.shift();
+    }
+    if (!entry.state.records) {
+      // Records supersede the session totals counted before them.
+      for (const counted of entry.state.shutdowns || []) addUsage(entry, counted.at, counted.model, counted.parts, -1, counted.calls);
+      entry.state.shutdowns = [];
+      entry.state.records = true;
+    }
+    const parts = copilotParts(usage);
+    addUsage(entry, at, usage.model, parts);
+    noteCopilotCall(entry, at);
+    return;
+  }
+  if (entry.state.records) return;
+  const metrics = event.data?.modelMetrics;
+  if (!metrics || typeof metrics !== 'object') return;
+  const totals = (entry.state.totals ||= {});
+  for (const [model, metric] of Object.entries(metrics)) {
+    const usage = metric?.usage || {};
+    const now = [num(usage.inputTokens), num(usage.outputTokens), num(usage.cacheReadTokens), num(usage.cacheWriteTokens), num(metric?.requests?.count)];
+    const before = totals[model];
+    const grew = before && now.every((value, i) => value >= (before[i] || 0));
+    const delta = grew ? now.map((value, i) => value - (before[i] || 0)) : now;
+    totals[model] = now;
+    if (delta.every((value) => value === 0)) continue;
+    const parts = copilotParts({ inputTokens: delta[0], outputTokens: delta[1], cacheReadTokens: delta[2], cacheWriteTokens: delta[3] });
+    const calls = Math.max(1, delta[4]);
+    addUsage(entry, at, model, parts, 1, calls);
+    (entry.state.shutdowns ||= []).push({ at, model, parts, calls });
+    if (entry.state.shutdowns.length > 64) entry.state.shutdowns.shift();
+    noteCopilotCall(entry, at);
+  }
+}
+
+// Copilot's input count includes what was read from and written to the cache.
+function copilotParts(usage) {
+  const cacheRead = num(usage.cacheReadTokens);
+  const cacheWrite = num(usage.cacheWriteTokens);
+  return {
+    fresh: Math.max(0, num(usage.inputTokens) - cacheRead - cacheWrite),
+    cacheWrite,
+    cacheRead,
+    output: num(usage.outputTokens)
+  };
+}
+
+// The session totals say nothing about the size of the last request, so the
+// "heaviest chats" list leaves Copilot sessions out rather than guess.
+function noteCopilotCall(entry, at) {
+  entry.lastCallAt = at;
+}
+
 // Codex reports input including what was served from the cache.
 function codexParts(entry, at, usage) {
   const input = num(usage.input_tokens);
@@ -492,7 +599,7 @@ export function summarizeUsage(index, options = {}) {
   const series = new Map();
   for (let i = days - 1; i >= 0; i--) {
     const day = daysBack(i);
-    series.set(day, { day, claude: zero(), codex: zero() });
+    series.set(day, { day, ...Object.fromEntries(USAGE_AGENTS.map((agent) => [agent, zero()])) });
   }
   // Per model and day, for the chart split by model.
   const modelDaily = new Map();
@@ -635,7 +742,7 @@ function modelSeries(rankedModels, allTime, modelDaily, days) {
 // it; none is shown when the numbers do not support it.
 export function usageInsights(windows, heaviestSessions = []) {
   const insights = [];
-  const names = { claude: 'Claude Code', codex: 'Codex' };
+  const names = USAGE_AGENT_NAMES;
   for (const agent of USAGE_AGENTS) {
     const week = windows?.[agent]?.last7;
     if (!week) continue;

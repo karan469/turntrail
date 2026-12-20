@@ -58,7 +58,7 @@ test('Copilot quota snapshots become monthly windows, premium requests first', (
   assert.equal(chat.remainingPercent, 100);
   assert.equal(chat.detail, 'Unlimited');
   assert.equal(usage.limitReached, false);
-  assert.equal(usage.plan, 'individual');
+  assert.equal(usage.plan, 'Pro');
   assert.equal(usage.email, 'octocat');
 });
 
@@ -86,10 +86,10 @@ test('the Copilot free plan is read from its remaining and monthly counts', () =
   });
   assert.deepEqual(usage.windows.map((window) => [window.label, window.remainingPercent, window.detail]), [
     ['Chat', 80, '40 of 50 left'],
-    ['Completions', 75, '1500 of 2000 left']
+    ['Completions', 75, '1,500 of 2,000 left']
   ]);
   assert.equal(usage.windows[0].resetsAt, '2027-01-15T00:00:00.000Z');
-  assert.equal(usage.plan, 'free');
+  assert.equal(usage.plan, 'Free');
 });
 
 test('Copilot usage is requested with the borrowed GitHub token and checked against its login', async () => {
@@ -140,7 +140,7 @@ test('a Copilot reading is cached without the token, and plan is reconciled', as
 
   const cached = await fs.readFile(quotaCachePath(account.id, options), 'utf8');
   assert.doesNotMatch(cached, /gho_secret_value/);
-  assert.equal((await getAccount(account.id, options)).plan, 'individual');
+  assert.equal((await getAccount(account.id, options)).plan, 'Pro');
 
   const again = await getCopilotUsage(account.id, { ...options, readCopilotAuth, fetch: async () => assert.fail('served from cache') });
   assert.equal(again.fromCache, true);
@@ -158,8 +158,16 @@ test('a Copilot account the editor has not signed in reads as not signed in', as
   assert.equal(usage.error, 'not-signed-in');
   assert.equal(await readQuotaCache(account.id, options), null);
 
-  const hostless = await getCopilotUsage(account.id, { ...options, fetch: async () => assert.fail('no request') });
-  assert.match(hostless.error, /editor's GitHub sign-in/);
+  // Without an editor, a terminal login is looked for; with none, nothing is sent.
+  const hostless = await getCopilotUsage(account.id, {
+    ...options,
+    env: {},
+    copilotHome: path.join(options.home, 'no-copilot'),
+    ghConfigDir: path.join(options.home, 'no-gh'),
+    readKeychain: false,
+    fetch: async () => assert.fail('no request')
+  });
+  assert.equal(hostless.error, 'not-signed-in');
 });
 
 test('a refused GitHub token is remembered as needing a new sign-in', async () => {
@@ -182,4 +190,115 @@ test('account maintenance leaves Copilot accounts to the editor', async () => {
   const maintenance = await maintainAccounts(options);
   assert.equal(maintenance.locked, false);
   assert.deepEqual(maintenance.results, []);
+});
+
+// The shape GitHub returned for a Copilot Free account in December 2026, under
+// token-based billing. Identifiers are invented.
+const FREE_TOKEN_BILLED = {
+  id: 1000001,
+  login: 'octocat',
+  access_type_sku: 'free_limited_copilot',
+  copilot_plan: 'individual',
+  token_based_billing: true,
+  quota_reset_date: '2027-01-01',
+  quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+  quota_snapshots: {
+    chat: {
+      overage_count: 0, overage_permitted: false, percent_remaining: 100, quota_id: 'chat', quota_remaining: 200,
+      unlimited: false, has_quota: true, quota_reset_at: 0, token_based_billing: true, credits_used: 0, remaining: 200, entitlement: 200
+    },
+    completions: {
+      overage_count: 0, overage_permitted: false, percent_remaining: 100, quota_id: 'completions', quota_remaining: 2000,
+      unlimited: false, has_quota: true, quota_reset_at: 0, token_based_billing: true, credits_used: 0, remaining: 2000, entitlement: 2000
+    },
+    premium_interactions: {
+      overage_count: 0, overage_permitted: false, percent_remaining: 0, quota_id: 'premium_interactions', quota_remaining: 0,
+      unlimited: false, has_quota: false, quota_reset_at: 0, token_based_billing: true, credits_used: 0, remaining: 0, entitlement: 0
+    }
+  }
+};
+
+test('Copilot Free has no premium allowance, which is not a reached limit', () => {
+  const usage = normalizeCopilotUsage(FREE_TOKEN_BILLED);
+  assert.deepEqual(usage.windows.map((window) => [window.label, window.detail]), [
+    ['Chat', '200 of 200 left'],
+    ['Completions', '2,000 of 2,000 left']
+  ]);
+  assert.equal(usage.limitReached, false);
+  assert.equal(usage.plan, 'Free');
+  assert.equal(usage.windows[0].resetsAt, '2027-01-01T00:00:00.000Z');
+});
+
+test('a token-billed plan shows its premium snapshot as AI Credits', () => {
+  const usage = normalizeCopilotUsage({
+    login: 'octocat',
+    access_type_sku: 'copilot_pro_plus_monthly',
+    token_based_billing: true,
+    quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+    quota_snapshots: {
+      chat: { unlimited: true, entitlement: 0, remaining: 0, percent_remaining: 100 },
+      premium_interactions: {
+        token_based_billing: true, unlimited: false, has_quota: true, entitlement: 3900, remaining: 2925,
+        credits_used: 975, percent_remaining: 75, overage_permitted: false, overage_count: 0
+      }
+    }
+  });
+  const [credits, chat] = usage.windows;
+  assert.equal(credits.label, 'AI Credits');
+  assert.equal(credits.credits, true);
+  assert.equal(credits.creditsUsed, 975);
+  assert.equal(credits.remainingPercent, 75);
+  assert.equal(credits.detail, '2,925 of 3,900 credits left');
+  assert.equal(chat.detail, 'Unlimited');
+  assert.equal(usage.plan, 'Pro+');
+  assert.equal(usage.limitReached, false);
+
+  const spent = normalizeCopilotUsage({
+    token_based_billing: true,
+    quota_snapshots: { premium_interactions: { unlimited: false, entitlement: 1000, remaining: 0, credits_used: 1000, percent_remaining: 0 } }
+  });
+  assert.equal(spent.limitReached, true, 'credits run out with no fallback model under token billing');
+});
+
+test('pooled organization credits show what was used, and a spent pool blocks', () => {
+  const pooled = (hasQuota) => normalizeCopilotUsage({
+    copilot_plan: 'business',
+    token_based_billing: true,
+    quota_snapshots: {
+      premium_interactions: { unlimited: true, has_quota: hasQuota, credits_used: 4210, entitlement: 0, remaining: 0, overage_permitted: false }
+    }
+  });
+  const open = pooled(true);
+  assert.equal(open.windows[0].label, 'AI Credits');
+  assert.equal(open.windows[0].remainingPercent, 100);
+  assert.equal(open.windows[0].detail, '4,210 credits used ($42.10) · shared pool');
+  assert.equal(open.limitReached, false);
+  assert.equal(open.plan, 'Business');
+
+  const spent = pooled(false);
+  assert.equal(spent.windows[0].remainingPercent, 0);
+  assert.match(spent.windows[0].detail, /used up$/);
+  assert.equal(spent.limitReached, true);
+});
+
+test('annual plans still on premium requests keep that label', () => {
+  const usage = normalizeCopilotUsage({
+    token_based_billing: false,
+    quota_snapshots: { premium_interactions: { entitlement: 300, remaining: 120, unlimited: false, percent_remaining: 40 } }
+  });
+  assert.equal(usage.windows[0].label, 'Premium requests');
+  assert.equal(usage.windows[0].detail, '120 of 300 left');
+});
+
+test('a Copilot reading for another GitHub user id is refused even with the same login', async () => {
+  await assert.rejects(
+    fetchCopilotUsage({ accessToken: 'gho_example', login: 'octocat', githubAccountId: '42' }, {
+      fetch: async () => json(FREE_TOKEN_BILLED)
+    }),
+    (error) => error.code === 'AUTH_EXPIRED' && !/gho_example/.test(error.message)
+  );
+  const usage = await fetchCopilotUsage({ accessToken: 'gho_example', login: 'octocat', githubAccountId: '1000001' }, {
+    fetch: async () => json(FREE_TOKEN_BILLED)
+  });
+  assert.equal(usage.plan, 'Free');
 });

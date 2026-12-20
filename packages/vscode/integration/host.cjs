@@ -46,7 +46,8 @@ async function smokeAndSeed(hooks) {
   }
 
   const copilot = await hooks.copilotProbe();
-  assert.deepEqual(copilot.sections, ['codex', 'claude', 'copilot']);
+  // A clean profile has no sign of Copilot, so its section stays out of the way.
+  assert.deepEqual(copilot.sections, ['codex', 'claude']);
   assert.equal(copilot.hasGetAccounts, true, 'the minimum supported editor must expose authentication.getAccounts');
   assert.equal(copilot.editorAccounts, 0, 'an isolated profile has no GitHub accounts');
 

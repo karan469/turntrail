@@ -166,6 +166,22 @@ export {
   DEFAULT_QUOTA_TTL_MS
 } from './accounts/quota.js';
 export {
+  COPILOT_LOGIN_SOURCE_LABELS,
+  detectCopilotUse,
+  identifyCopilotTerminalLogins,
+  listCopilotTerminalLogins,
+  probeCopilotToken,
+  readCopilotSourceToken,
+  readCopilotTerminalAuth
+} from './accounts/copilot-logins.js';
+export {
+  copilotDataHome,
+  copilotSessionStateDir,
+  discoverCopilotSessions,
+  importCopilotSession
+} from './adapters/copilot.js';
+export {
+  copilotPlan,
   COPILOT_GITHUB_SCOPES,
   COPILOT_USAGE_URL,
   copilotApiHeaders,
@@ -251,5 +267,6 @@ export {
   usageLocations,
   usageStorageProblems,
   DEFAULT_USAGE_DAYS,
-  USAGE_AGENTS
+  USAGE_AGENTS,
+  USAGE_AGENT_NAMES
 } from './usage.js';

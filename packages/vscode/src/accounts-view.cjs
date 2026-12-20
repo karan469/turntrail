@@ -52,6 +52,9 @@ class AccountsStore {
   constructor(core, options = {}) {
     this.core = core;
     this.copilot = options.copilot;
+    // The Copilot section only appears once Copilot is in use on this machine
+    // or an account has been added, so people who do not use it never see it.
+    this.copilotDetected = false;
     this.usage = new Map();
     this.activeIds = {};
     this.handoff = undefined;
@@ -62,6 +65,13 @@ class AccountsStore {
   async accounts(provider) {
     const { listAccounts } = await this.core();
     return listAccounts(provider ? { provider } : {});
+  }
+
+  setCopilotDetected(value) {
+    const detected = Boolean(value);
+    if (detected === this.copilotDetected) return;
+    this.copilotDetected = detected;
+    this.refresh().catch(() => {});
   }
 
   async reloadActive(provider, known) {
@@ -200,6 +210,7 @@ class AccountsStore {
     const sections = [];
     for (const provider of PROVIDERS) {
       const accounts = await this.accounts(provider.id);
+      if (provider.id === 'copilot' && accounts.length === 0 && !this.copilotDetected) continue;
       if (this.activeIds[provider.id] === undefined && accounts.length > 0) {
         await this.reloadActive(provider.id, accounts);
       }
@@ -463,6 +474,7 @@ class AccountsWebview {
         signin: 'turntrail.signInAccount',
         recover: 'turntrail.recoverAccountLogin',
         moveLogin: 'turntrail.moveAccountLogin',
+        hideCopilot: 'turntrail.hideCopilotSection',
         terminal: 'turntrail.openAccountTerminal',
         raw: 'turntrail.showRawUsage',
         forget: 'turntrail.forgetAccount',
@@ -1113,9 +1125,10 @@ function renderSection(section) {
   const body = section.rows.length === 0
     ? '<div class="empty">No ' + esc(section.title) + ' ' + noun + 's yet. ' +
         (section.id === 'copilot'
-          ? 'Turntrail reads Copilot usage through the GitHub accounts signed in to this editor and stores no GitHub token.</div>' +
+          ? 'A GitHub login that can read Copilot usage is on this machine. Turntrail borrows it for each read and stores no GitHub token.</div>' +
             '<button class="add adopt" data-act="import" data-provider="' + provider + '">' +
-              'Use a GitHub account signed in to this editor</button>'
+              'Show Copilot usage</button>' +
+            '<button class="add" data-act="hideCopilot" data-provider="' + provider + '">Hide</button>'
           : 'Existing logins are never picked up on their own — adopt the one on this machine, or sign in to another.</div>' +
             '<button class="add adopt" data-act="import" data-provider="' + provider + '">' +
               'Use the ' + esc(section.title) + ' login on this machine</button>')
@@ -1134,8 +1147,10 @@ function renderSection(section) {
     '<span class="agent-name">' + esc(section.title) + '</span>' +
     renderRetention(section.retention) +
     body +
-    '<button class="add" data-act="add" data-provider="' + provider + '">+ ' +
-      (section.rows.length === 0 ? 'Sign in to a' + article(noun) : 'Add another') + ' ' + noun + '</button>' +
+    // An empty Copilot section already offers every way in, so it stays short.
+    (section.id === 'copilot' && section.rows.length === 0 ? '' :
+      '<button class="add" data-act="add" data-provider="' + provider + '">+ ' +
+        (section.rows.length === 0 ? 'Sign in to a' + article(noun) : 'Add another') + ' ' + noun + '</button>') +
   '</section>';
 }
 

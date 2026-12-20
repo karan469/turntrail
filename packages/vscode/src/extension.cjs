@@ -26,6 +26,7 @@ const {
 
 let accountsProvider;
 let copilotAccounts;
+let copilotState;
 let accountStatus;
 let loginPanel;
 let accountsWebview;
@@ -44,6 +45,7 @@ let statusTimer;
 
 async function activateExtension(context) {
   copilotAccounts = new CopilotAccounts(core);
+  copilotState = context.globalState;
   accountsProvider = new AccountsStore(core, { copilot: copilotAccounts });
   accountsWebview = new AccountsWebview(accountsProvider, {
     maintenance: () => {
@@ -119,6 +121,7 @@ async function activateExtension(context) {
     ...compatibleCommands('importCodexAccount', () => importAccount({ provider: 'codex' })),
     ...compatibleCommands('importClaudeAccount', () => importAccount({ provider: 'claude' })),
     ...compatibleCommands('addCopilotAccount', () => addAccount({ provider: 'copilot' })),
+    ...compatibleCommands('hideCopilotSection', () => hideCopilotSection()),
     ...compatibleCommands('signInAccount', (item) => signInAccount(item)),
     ...compatibleCommands('recoverAccountLogin', (item) => recoverAccountLogin(item)),
     ...compatibleCommands('moveAccountLogin', (item) => moveAccountLogin(item)),
@@ -136,10 +139,12 @@ async function activateExtension(context) {
     ...compatibleCommands('discoverCodex', () => discover('codex')),
     ...compatibleCommands('discoverGemini', () => discover('gemini')),
     ...compatibleCommands('discoverCursor', () => discover('cursor')),
+    ...compatibleCommands('discoverCopilot', () => discover('copilot')),
     ...compatibleCommands('importLatestClaude', () => importLatest('claude')),
     ...compatibleCommands('importLatestCodex', () => importLatest('codex')),
     ...compatibleCommands('importLatestGemini', () => importLatest('gemini')),
     ...compatibleCommands('importLatestCursor', () => importLatest('cursor')),
+    ...compatibleCommands('importLatestCopilot', () => importLatest('copilot')),
     ...compatibleCommands('createHandoff', (item) =>
       handoff(item?.target === 'codex' ? 'codex' : 'claude', item?.mode === 'existing' ? 'existing' : 'new')
     ),
@@ -173,6 +178,32 @@ async function activateExtension(context) {
   startSwitchResultMonitor(context);
   accountMaintenance.start();
   queueAccountMaintenanceOffer(context);
+  refreshCopilotVisibility().catch(() => {});
+}
+
+// The Copilot section appears only where Copilot is used: a Copilot CLI login
+// or session, a Copilot token variable, the GitHub CLI's login beside an
+// installed Copilot CLI, or the Copilot extension with a GitHub account signed
+// in to this editor. Read locally; nothing is sent and no secret is read.
+// "Hide" keeps an empty section away until an account is added.
+async function refreshCopilotVisibility() {
+  if (copilotState?.get('copilot.sectionHidden') === true) {
+    accountsProvider.setCopilotDetected(false);
+    return;
+  }
+  const api = await core();
+  let detected = await api.detectCopilotUse().catch(() => false);
+  if (!detected) {
+    const extension = vscode.extensions.getExtension('GitHub.copilot-chat') || vscode.extensions.getExtension('GitHub.copilot');
+    detected = Boolean(extension) && (await copilotAccounts.editorAccounts()).length > 0;
+  }
+  accountsProvider.setCopilotDetected(detected);
+}
+
+async function hideCopilotSection() {
+  await copilotState?.update('copilot.sectionHidden', true);
+  accountsProvider.setCopilotDetected(false);
+  vscode.window.setStatusBarMessage('Turntrail: GitHub Copilot hidden. "Turntrail: Add GitHub Copilot Account" brings it back.', 6000);
 }
 
 function deactivate() {}
@@ -659,6 +690,8 @@ async function addAccount(item) {
 // records which GitHub account it is; the token stays with the editor.
 async function addCopilotAccount() {
   const api = await core();
+  await copilotState?.update('copilot.sectionHidden', undefined);
+  accountsProvider.setCopilotDetected(true);
   const existing = await accountsProvider.accounts('copilot');
   const session = await copilotAccounts.chooseSession(
     new Set(existing.map((account) => String(account.githubAccountId)))
@@ -679,6 +712,8 @@ async function addCopilotAccount() {
     await api.updateAccount(account.id, {
       githubAccountId,
       email: login,
+      // Which login to borrow for each read: a terminal one, or the editor's.
+      loginSource: session.loginSource || 'editor',
       signedInAt: new Date().toISOString()
     });
   } catch (error) {
@@ -923,6 +958,7 @@ async function forgetAccount(item) {
       if (choice !== 'Remove') return;
     }
     await removeAccount(account.id, { purge: true, purgeLive: false });
+    copilotAccounts.forget(account.id);
     accountsProvider.usage.delete(account.id);
     await accountsProvider.reloadUsage({ offline: true });
     vscode.window.setStatusBarMessage(`Turntrail: removed "${account.label}".`, 4000);
@@ -1288,7 +1324,8 @@ function maintenanceSummary(maintenance) {
 
 async function offerAccountMaintenance(context) {
   const promptKey = 'accountMaintenance.optInPrompted';
-  const accounts = await accountsProvider.accounts();
+  // Maintenance renews Codex and Claude logins only.
+  const accounts = (await accountsProvider.accounts()).filter((account) => account.provider !== 'copilot');
   const previouslyPrompted = context.globalState.get(promptKey) === true ||
     context.globalState.get('accountMaintenance.claudeOptInPrompted') === true;
   if (!shouldOfferAccountMaintenance({

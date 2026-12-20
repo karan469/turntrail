@@ -3,7 +3,8 @@
 This repository builds Turntrail: a local handoff layer for continuing developer agent sessions across Codex, Claude, and other tools.
 
 The repository has two independent halves: **handoff** (local-only, no network) and **accounts**
-(optional multi-account management for Codex and Claude). Neither depends on the other.
+(optional multi-account management for Codex and Claude, plus read-only GitHub Copilot usage).
+Neither depends on the other.
 
 ## Product Constraints
 
@@ -37,6 +38,9 @@ These are invariants, not preferences. Breaking one is a security regression.
   only spawns `codex login` and reads its output. Claude cannot — its login is an Ink TUI
   requiring raw mode on stdin, and `setup-token` writes no credential — so Turntrail runs the
   PKCE flow itself. That asymmetry is deliberate; do not "simplify" it by making Codex match Claude.
+- **Never store a GitHub Copilot token.** Copilot's login belongs to the editor, Copilot CLI or
+  `gh`. Read it at the moment of a usage read, send it only to `api.github.com`, and keep only
+  which source to read. Reading another tool's keychain entry never writes to it.
 - **Fail loudly on undocumented endpoints.** The Claude OAuth endpoints are not a published
   contract. Every error path must name what the user can do about it rather than degrade silently.
 

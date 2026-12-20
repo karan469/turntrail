@@ -180,6 +180,7 @@ function html(webview) {
     --grid: rgba(128,128,128,0.18);
     --series-codex: #2a78d6;
     --series-claude: #D97757;
+    --series-copilot: #8957e5;
     --surface: var(--vscode-sideBar-background, #f8f8f8);
   }
   body.vscode-dark, body.vscode-high-contrast {
@@ -187,6 +188,7 @@ function html(webview) {
     --m0: #c98500; --m1: #d55181; --m2: #008300; --m3: #9085e9; --m-other: #77776f;
     --series-codex: #3987e5;
     --series-claude: #D97757;
+    --series-copilot: #a371f7;
     --surface: var(--vscode-sideBar-background, #181818);
   }
   * { box-sizing: border-box; }
@@ -205,6 +207,7 @@ function html(webview) {
   .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
   .s-codex { background: var(--series-codex); }
   .s-claude { background: var(--series-claude); }
+  .s-copilot { background: var(--series-copilot); }
   .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .stat-label { color: var(--dim); font-size: 0.8em; }
   .stat-value { font-size: 1.25em; font-variant-numeric: tabular-nums; }
@@ -299,10 +302,21 @@ let split = saved.split === 'model' ? 'model' : 'agent';
 let lastView = null;
 let hover = -1;
 const MODEL_COLORS = 4;
-const AGENTS = [
+const ALL_AGENTS = [
   { id: 'codex', name: 'Codex', cls: 's-codex', color: 'var(--series-codex)' },
-  { id: 'claude', name: 'Claude Code', cls: 's-claude', color: 'var(--series-claude)' }
+  { id: 'claude', name: 'Claude Code', cls: 's-claude', color: 'var(--series-claude)' },
+  { id: 'copilot', name: 'GitHub Copilot', cls: 's-copilot', color: 'var(--series-copilot)', optional: true }
 ];
+// Copilot only appears once it has recorded something, so people who do not
+// use it see the same two agents as before.
+let AGENTS = ALL_AGENTS.filter(function (a) { return !a.optional; });
+function agentsFor(summary) {
+  return ALL_AGENTS.filter(function (a) {
+    if (!a.optional) return true;
+    const total = summary && summary.totals && summary.totals[a.id];
+    return Boolean(total && total.total > 0);
+  });
+}
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function persist() { vscode.setState({ model: model, metric: metric, showTable: showTable, split: split, open: open }); }
@@ -642,6 +656,7 @@ function render() {
   if (model.error) html += '<div class="error">' + esc(model.error) + '</div>';
   (model.storage || []).forEach(function (message) { html += '<div class="storage-warning" role="alert">' + esc(message) + '</div>'; });
   const summary = model.summary;
+  AGENTS = agentsFor(summary);
   if (!summary) {
     html += model.firstScan
       ? '<div class="empty">Reading token counts from every Claude Code and Codex chat on this machine for the first time. A long history takes about a minute; after that only new lines are read.</div>'

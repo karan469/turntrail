@@ -5,7 +5,7 @@ import { discoverNativeSessions, normalizeNativeProvider } from './adapters/inde
 import { normalizePath } from './adapters/common.js';
 import { readManifest } from './store.js';
 
-export const NATIVE_SESSION_PROVIDERS = ['claude', 'codex', 'gemini', 'cursor'];
+export const NATIVE_SESSION_PROVIDERS = ['claude', 'codex', 'gemini', 'cursor', 'copilot'];
 export const DEFAULT_SESSION_INDEX_LIMIT = 100;
 export const MAX_ADDITIONAL_DISCOVERY_LOCATIONS = 50;
 

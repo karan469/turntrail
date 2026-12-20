@@ -7,6 +7,7 @@ import { discoverClaudeSessions, importClaudeSession } from './claude-code.js';
 import { discoverCodexSessions, importCodexSession } from './codex.js';
 import { discoverCursorSessions, importCursorSession } from './cursor.js';
 import { discoverGeminiSessions, importGeminiSession } from './gemini.js';
+import { discoverCopilotSessions, importCopilotSession } from './copilot.js';
 
 export async function discoverNativeSessions(provider, options = {}) {
   const normalized = normalizeNativeProvider(provider);
@@ -14,6 +15,7 @@ export async function discoverNativeSessions(provider, options = {}) {
   if (normalized === 'codex') return discoverCodexSessions(options);
   if (normalized === 'gemini') return discoverGeminiSessions(options);
   if (normalized === 'cursor') return discoverCursorSessions(options);
+  if (normalized === 'copilot') return discoverCopilotSessions(options);
   throw new Error(`Unsupported native provider: ${provider}`);
 }
 
@@ -39,6 +41,7 @@ export async function importNativeSession(root, provider, options = {}) {
   if (normalized === 'codex') return importCodexSession(root, session, options);
   if (normalized === 'gemini') return importGeminiSession(root, session, options);
   if (normalized === 'cursor') return importCursorSession(root, session, options);
+  if (normalized === 'copilot') return importCopilotSession(root, session, options);
   throw new Error(`Unsupported native provider: ${provider}`);
 }
 
@@ -83,5 +86,6 @@ export function normalizeNativeProvider(provider) {
   if (value === 'codex' || value === 'openai' || value === 'chatgpt') return 'codex';
   if (value === 'gemini' || value === 'google') return 'gemini';
   if (value === 'cursor' || value === 'cursor-agent' || value === 'agent') return 'cursor';
+  if (value === 'copilot' || value === 'github' || value === 'github-copilot') return 'copilot';
   return value;
 }

@@ -5,7 +5,8 @@ const PROVIDERS = [
   { id: 'claude', label: 'Claude' },
   { id: 'codex', label: 'Codex' },
   { id: 'gemini', label: 'Gemini' },
-  { id: 'cursor', label: 'Cursor' }
+  { id: 'cursor', label: 'Cursor' },
+  { id: 'copilot', label: 'Copilot' }
 ];
 
 class SessionsStore {
@@ -282,6 +283,7 @@ function html(webview) {
   .session[data-provider="codex"] { --accent: var(--vscode-foreground); }
   .session[data-provider="gemini"] { --accent: #4285f4; }
   .session[data-provider="cursor"] { --accent: #a970ff; }
+  .session[data-provider="copilot"] { --accent: var(--vscode-charts-purple, #8957e5); }
   .session-head { display: flex; align-items: baseline; gap: 7px; }
   .provider { flex: none; color: var(--accent); font-size: 0.72em; font-weight: 700; text-transform: uppercase; }
   .badges { margin-left: auto; display: flex; gap: 4px; }

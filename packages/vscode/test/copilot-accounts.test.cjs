@@ -270,8 +270,89 @@ test('a Copilot card shows counts and offers only what Turntrail can do for it',
   const empty = vm.runInContext('renderSection(' + JSON.stringify({
     id: 'copilot', title: 'GitHub Copilot', noun: 'account', rows: [], summary: { count: 0, ready: 0, limits: [] }
   }) + ')', context);
-  assert.match(empty, /Use a GitHub account signed in to this editor/);
+  assert.match(empty, /data-act="import"[^>]*>Show Copilot usage/);
+  assert.match(empty, /data-act="hideCopilot"[^>]*>Hide/);
   assert.match(empty, /stores no GitHub token/);
+  assert.doesNotMatch(empty, /Sign in to an account/, 'an empty Copilot section stays short');
+});
+
+test('the Copilot section stays hidden until Copilot is used here or an account is added', async () => {
+  let listed = [];
+  const store = new AccountsStore(core({
+    listAccounts: async ({ provider } = {}) => (provider === 'copilot' ? listed : []),
+    activeCodexAccountId: async () => undefined,
+    activeClaudeAccountId: async () => undefined,
+    isSignedIn: async () => false,
+    isClaudeSignedIn: async () => false,
+    resumesAt: () => undefined
+  }), { copilot: { isSignedIn: async () => true, readAuth: async () => undefined } });
+  store.refresh = async () => {};
+  const ids = async () => (await store.viewModel()).sections.map((section) => section.id);
+  assert.deepEqual(await ids(), ['codex', 'claude']);
+  store.setCopilotDetected(true);
+  assert.deepEqual(await ids(), ['codex', 'claude', 'copilot']);
+  store.setCopilotDetected(false);
+  listed = [registered];
+  assert.deepEqual(await ids(), ['codex', 'claude', 'copilot'], 'an added account always shows');
+});
+
+test('a Copilot account falls back to a login already on this machine, and one added from it reads that first', async () => {
+  const terminalCalls = [];
+  const terminal = async (account) => {
+    terminalCalls.push(account.loginSource || 'none');
+    return { accessToken: 'gho_terminal', login: account.email, source: 'gh:octocat' };
+  };
+  const signedOut = fakeAuthentication({ getSession: () => undefined });
+  const fallback = new CopilotAccounts(core({ readCopilotTerminalAuth: terminal }), { authentication: signedOut });
+  assert.deepEqual(await fallback.readAuth('octocat'), { accessToken: 'gho_terminal', login: 'octocat' });
+  assert.equal(await fallback.isSignedIn('octocat'), true);
+  assert.equal(signedOut.calls.length, 2, 'the editor is asked first for an editor-added account');
+
+  const fromTerminal = { ...registered, loginSource: 'copilot-cli:octocat' };
+  const editor = fakeAuthentication({ getSession: () => session('583231', 'octocat', 'gho_editor') });
+  const first = new CopilotAccounts(core({
+    getAccount: async () => fromTerminal,
+    readCopilotTerminalAuth: terminal
+  }), { authentication: editor });
+  assert.deepEqual(await first.readAuth('octocat'), { accessToken: 'gho_terminal', login: 'octocat' });
+  assert.equal(editor.calls.length, 0, 'a terminal-added account does not touch the editor sign-in');
+
+  const nowhere = new CopilotAccounts(core({ readCopilotTerminalAuth: async () => undefined }), { authentication: signedOut });
+  assert.equal(await nowhere.readAuth('octocat'), undefined);
+  assert.equal(await nowhere.isSignedIn('octocat'), false);
+});
+
+test('adding offers logins already on this machine first, one per GitHub account', async () => {
+  let offered;
+  const window = {
+    withProgress: async (options, task) => task(),
+    showQuickPick: async (items) => {
+      offered = items;
+      return items[0];
+    }
+  };
+  const accounts = new CopilotAccounts(core({
+    identifyCopilotTerminalLogins: async () => [
+      { source: 'gh:octocat', kind: 'gh', ok: true, login: 'octocat', githubAccountId: '583231' },
+      { source: 'copilot-cli:octocat', kind: 'copilot-cli', ok: true, login: 'octocat', githubAccountId: '583231' },
+      { source: 'env:GH_TOKEN', kind: 'env', variable: 'GH_TOKEN', ok: true, login: 'hubot', githubAccountId: '2' },
+      { source: 'gh:listed', kind: 'gh', ok: true, login: 'listed', githubAccountId: '9' },
+      { source: 'gh:broken', kind: 'gh', ok: false, login: 'broken', reason: 'GitHub refused this login.' }
+    ]
+  }), {
+    authentication: fakeAuthentication({ accounts: [{ id: '583231', label: 'octocat' }, { id: '77', label: 'editor-only' }] }),
+    window
+  });
+  const picked = await accounts.chooseSession(new Set(['9']));
+  assert.deepEqual(offered.map((item) => item.label), [
+    '$(terminal) octocat',
+    '$(terminal) hubot',
+    '$(github) editor-only',
+    '$(add) Sign in with another GitHub account…'
+  ]);
+  assert.equal(offered[0].description, 'Copilot CLI login');
+  assert.equal(offered[1].description, 'GH_TOKEN token variable');
+  assert.deepEqual(picked, { account: { id: '583231', label: 'octocat' }, loginSource: 'copilot-cli:octocat' });
 });
 
 test('the Add GitHub Copilot Account command is contributed under both command ids', () => {

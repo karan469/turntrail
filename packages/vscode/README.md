@@ -7,7 +7,7 @@ Turntrail does two independent jobs:
 - **Sessions and handoffs.** Search native and imported conversations in one view, preview one,
   snapshot your workspace, and write a clean, deterministic handoff you paste into the next agent.
   Everything stays local in `.turntrail/` — no telemetry, no network, no AI summarization.
-- **Accounts.** Keep several Codex subscriptions and Claude accounts signed in at once, see what each has left on a usage bar, and switch the official tools between them. GitHub Copilot accounts signed in to the editor show their monthly premium-request, chat and completion allowances too.
+- **Accounts.** Keep several Codex subscriptions and Claude accounts signed in at once, see what each has left on a usage bar, and switch the official tools between them. GitHub Copilot accounts show their AI Credits, chat and completion allowances too, read from a Copilot CLI, `gh` or editor login you already have.
 
 Use either without the other. The handoff flow never touches the network. Account actions, and
 background maintenance only when explicitly enabled, reach only the providers' own sign-in, token,
@@ -90,8 +90,8 @@ a machine/editor that fully stopped it, must be resumed again.
 
 ## Usage Statistics
 
-A third panel shows token use across Claude Code and Codex, read from the chats they write on this
-machine. It leads with the total processed, split into what the agent wrote, new input, context
+A third panel shows token use across Claude Code, Codex and GitHub Copilot CLI, read from the chats
+they write on this machine. Copilot appears only once it has recorded something. It leads with the total processed, split into what the agent wrote, new input, context
 re-sent after a cache expired, and cache reads, and points out what stands out in the last week with
 something to do about it. Usage over time by agent or model, when each account's limits will run out
 at the current pace, the chats that cost most to continue, and breakdowns by model, project and
@@ -105,9 +105,9 @@ Sessions list say how many, rather than quietly leaving them out.
 **Handoff**
 
 - `Turntrail: Discover Claude Sessions` / `Discover Codex Sessions`
-- `Turntrail: Discover Gemini Sessions` / `Discover Cursor Sessions`
+- `Turntrail: Discover Gemini Sessions` / `Discover Cursor Sessions` / `Discover Copilot CLI Sessions`
 - `Turntrail: Import Latest Claude Session` / `Import Latest Codex Session`
-- `Turntrail: Import Latest Gemini Session` / `Import Latest Cursor Session`
+- `Turntrail: Import Latest Gemini Session` / `Import Latest Cursor Session` / `Import Latest Copilot CLI Session`
 - `Turntrail: Handoff to New / Existing Claude Session`
 - `Turntrail: Handoff to New / Existing Codex Session`
 - `Turntrail: Open Latest Handoff`
@@ -117,6 +117,7 @@ Sessions list say how many, rather than quietly leaving them out.
 **Accounts** — all of these are also reachable from the panel, which never sends you to a dropdown.
 
 - `Turntrail: Add Account` / `Add Codex Subscription` / `Add Claude Account` / `Add GitHub Copilot Account`
+- `Turntrail: Hide GitHub Copilot Section`
 - `Turntrail: Import Current Login` / `Import Current Codex Login` / `Import Current Claude Login`
 - `Turntrail: Sign In` · `Recover Account Login from Backup` · `Repair Account Login`
 - `Turntrail: Move Codex Login to Another Device`
@@ -384,31 +385,53 @@ that put it there patch the desktop application itself, which pins them to an ex
 
 ### GitHub Copilot
 
-The **GitHub Copilot** section shows usage for any GitHub account signed in to this editor. Choose
-**Use a GitHub account signed in to this editor** (or **Add another account**) and pick one of the
-editor's GitHub accounts, or sign in to another; the editor asks once whether Turntrail may use it.
-Add as many as you have, such as a personal Copilot Pro account and a work Copilot Business account.
+The **GitHub Copilot** section appears once Copilot is in use on this machine: a Copilot CLI login or
+session, a `COPILOT_GITHUB_TOKEN`, the GitHub CLI's (`gh`) login beside an installed Copilot CLI, or
+the Copilot extension with a GitHub account signed in to the editor. Otherwise it stays hidden, and
+**Hide** keeps an empty one away. **Turntrail: Add GitHub Copilot Account** brings it back.
 
-Each card shows the plan and one bar per monthly allowance: **Premium requests** (for example
-`235 of 300 left`), **Chat** and **Completions**. Unlimited allowances say so. All of them
-reset on the date GitHub reports. Using up premium requests counts as **Limit reached** only when
-your plan does not allow paid overage. If it does, the card says overage billing is on.
+Choose **Show Copilot usage** (or **Add another account**). Turntrail first offers GitHub logins
+already on this machine, so there is nothing to sign in to:
+
+- **Copilot CLI's own login**, from its keychain entry (Windows Credential Manager, macOS Keychain or
+  the Linux Secret Service) or its plaintext fallback in `~/.copilot/config.json`;
+- **the GitHub CLI's login** (`gh auth token`), one per account `gh` knows;
+- **`COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`**, the variables Copilot CLI honours.
+
+It also offers the GitHub accounts signed in to the editor, or a new sign-in; the editor asks once
+whether Turntrail may use one. Add as many as you have, such as a personal Copilot Pro account and a
+work Copilot Business account.
+
+Each card shows the plan and one bar per monthly allowance. Since June 2026 most plans are billed in
+**AI Credits** (one credit is one US cent), shown as, for example, `2,925 of 3,900 credits left`.
+Annual plans that still use **Premium requests** show those instead. **Chat** and **Completions**
+show counts, and unlimited allowances say so. A plan without an allowance, such as premium requests
+on Copilot Free, shows no bar for it rather than a spent one. A company seat drawing on a shared
+pool shows the credits you have used. Running out counts as **Limit reached** only when the plan
+does not allow paid overage. If it does, the card says overage billing is on. Everything resets on
+the date GitHub reports.
 
 Copilot works differently from Codex and Claude, by design:
 
-- **No stored credential.** The editor's GitHub sign-in owns the token and renews it. Turntrail
-  borrows it for each usage read and writes only the GitHub account id, login and quota cache under
-  `~/.turntrail/accounts/`. There is no backup, recovery, terminal or **Delete credentials** action
-  because there is nothing to recover or delete.
-- **No switching.** Copilot uses the GitHub account chosen in the editor's Accounts menu, and only
-  that. Turntrail shows each account's usage so you can decide, but it never changes which account
-  Copilot uses.
+- **No stored credential.** The tool that owns each login keeps and renews it: the editor, Copilot
+  CLI or `gh`. Turntrail reads the token for each usage read, sends it only to `api.github.com`,
+  and writes only the GitHub account id, login, which login to read, and the quota cache under
+  `~/.turntrail/accounts/`. There is no backup, recovery, terminal or **Delete credentials**
+  action because there is nothing to recover or delete.
+- **No switching.** Copilot uses the GitHub account chosen in the editor's Accounts menu, or with
+  `/user switch` in Copilot CLI. Turntrail shows each account's usage so you can decide, but it
+  never changes which account Copilot uses.
 - **Observed endpoint.** Usage comes from `api.github.com/copilot_internal/user`, which Copilot's own
   clients use for their quota display. It is not a published API. If its shape changes, the card says
   so, and **Raw Response** shows exactly what came back.
-- **Signed out or refused.** If the account is signed out of the editor, the card offers **Sign in**.
-  If GitHub refuses the token, it offers **Sign in again**, which asks for a new token for that same
-  GitHub account.
+- **Signed out or refused.** An account added from the editor falls back to a terminal login for the
+  same GitHub account. If neither is there, the card offers **Sign in**. If GitHub refuses the token,
+  it offers **Sign in again**, which asks for a new token for that same GitHub account.
+
+Copilot CLI chats also appear in **Usage Statistics**, where GitHub Copilot gets its own series once
+it has recorded something, and in the **Sessions** list, where they can be previewed, imported and
+handed off to Claude or Codex like any other chat. Copilot CLI writes a session's token totals when
+the session ends, so a session that is still running counts once it closes.
 
 ---
 

@@ -9,8 +9,13 @@ import {
   discoverNativeSessions,
   exportHandoff,
   inspectHandoff,
+  getClaudeUsage,
   getCodexUsage,
+  getCopilotUsage,
   headlineRemaining,
+  identifyCopilotTerminalLogins,
+  isClaudeSignedIn,
+  updateAccount,
   importCodexAuth,
   importNativeSession,
   importTranscript,
@@ -35,16 +40,17 @@ const HELP = `Turntrail
 Usage:
   turntrail init [--cwd <path>]
   turntrail import --provider <name> [--surface <name>] <file> [--cwd <path>]
-  turntrail discover --provider claude|codex|gemini|cursor [--all] [--include-subagents] [--cwd <path>]
-  turntrail import-native --provider claude|codex|gemini|cursor [--last|--session <id>] [--all] [--whole-thread] [--subagent-transcripts] [--force] [--cwd <path>]
+  turntrail discover --provider claude|codex|gemini|cursor|copilot [--all] [--include-subagents] [--cwd <path>]
+  turntrail import-native --provider claude|codex|gemini|cursor|copilot [--last|--session <id>] [--all] [--whole-thread] [--subagent-transcripts] [--force] [--cwd <path>]
   turntrail run claude|codex|gemini|cursor [-- <native args>] [--cwd <path>]
   turntrail snapshot [--cwd <path>]
   turntrail export --to <target> [--max-chars <n>] [--max-tokens <n>] [--dry-run]
                         [--no-dedupe] [--since-last-export]
                         [--tool-max-chars <n>] [--system-max-chars <n>] [--cwd <path>]
   turntrail status [--cwd <path>]
-  turntrail accounts [--provider codex] [--refresh]
+  turntrail accounts [--provider codex|claude|copilot] [--refresh]
   turntrail account add <label> [--import]
+  turntrail account add-copilot [<github-login>]
   turntrail account use <id>
   turntrail account remove <id> [--purge]
   turntrail account maintain [--json]
@@ -53,6 +59,9 @@ Usage:
 Account options:
   --import                Adopt the login already in the default CODEX_HOME
                           instead of signing in fresh.
+  add-copilot             Show GitHub Copilot usage for a GitHub login already
+                          on this machine (Copilot CLI, gh, or GH_TOKEN). The
+                          token is read for each usage read and never stored.
   --refresh               Force a quota read instead of using the cache.
   --use <id>              Print the shell export needed to run codex as an
                           account without changing the machine default.
@@ -242,15 +251,21 @@ export async function runCli(argv, io = process, dependencies = {}) {
   }
 
   if (command === 'accounts') {
-    const accounts = await listAccounts({ provider: flags.provider || 'codex' });
+    const provider = flags.provider || 'codex';
+    const accounts = await listAccounts({ provider });
     if (accounts.length === 0) {
       io.stdout.write('No accounts yet. Add one with `turntrail account add <label>`.\n');
       return;
     }
     const rows = [];
     for (const account of accounts) {
-      const usage = await getCodexUsage(account.id, { force: Boolean(flags.refresh), offline: !flags.refresh });
-      rows.push(renderAccountRow(account, usage, await isSignedIn(account.id)));
+      const read = provider === 'claude' ? getClaudeUsage : provider === 'copilot' ? getCopilotUsage : getCodexUsage;
+      const usage = await read(account.id, { force: Boolean(flags.refresh), offline: !flags.refresh });
+      // Copilot has no stored login to check; a reading that found none says so.
+      const signedIn = provider === 'copilot'
+        ? usage?.error !== 'not-signed-in'
+        : provider === 'claude' ? await isClaudeSignedIn(account.id) : await isSignedIn(account.id);
+      rows.push(renderAccountRow(account, usage, signedIn));
     }
     io.stdout.write(`Accounts:\n\n${rows.join('\n')}\n`);
     return;
@@ -263,6 +278,33 @@ export async function runCli(argv, io = process, dependencies = {}) {
       const runMaintenance = dependencies.maintainAccounts || maintainAccounts;
       const maintenance = await runMaintenance(dependencies.accountOptions || {});
       io.stdout.write(flags.json ? `${JSON.stringify(maintenance, null, 2)}\n` : renderMaintenance(maintenance));
+      return;
+    }
+
+    if (action === 'add-copilot') {
+      const wanted = args[1] ? String(args[1]).toLowerCase() : undefined;
+      const accountOptions = dependencies.accountOptions || {};
+      const found = (await identifyCopilotTerminalLogins(accountOptions)).filter((entry) => entry.ok);
+      const existing = await listAccounts({ ...accountOptions, provider: 'copilot' });
+      const known = new Set(existing.map((account) => String(account.githubAccountId)));
+      const candidates = found.filter((entry) => !known.has(String(entry.githubAccountId)) && (!wanted || entry.login.toLowerCase() === wanted));
+      if (candidates.length === 0) {
+        throw new Error(
+          found.length === 0
+            ? 'No GitHub login that reads Copilot usage was found. Sign in with `copilot` (then /login) or `gh auth login`, or set GH_TOKEN.'
+            : 'Every GitHub login found here is already listed. Run `turntrail accounts --provider copilot`.'
+        );
+      }
+      const order = ['copilot-cli', 'gh', 'env'];
+      const entry = candidates.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))[0];
+      const account = await createAccount({ label: entry.login, provider: 'copilot' }, accountOptions);
+      await updateAccount(account.id, {
+        githubAccountId: entry.githubAccountId,
+        email: entry.login,
+        loginSource: entry.source,
+        signedInAt: new Date().toISOString()
+      }, accountOptions);
+      io.stdout.write(`Added ${account.id} (${entry.login}) using its ${entry.kind} login. Nothing was copied.\n`);
       return;
     }
 
@@ -549,7 +591,7 @@ function renderAccountRow(account, usage, signedIn) {
           : `${remaining}% left`;
 
   const ordinary = (usage?.windows || [])
-    .map((window) => `${window.label} ${window.remainingPercent}%`)
+    .map((window) => `${window.label} ${window.remainingPercent}%${window.detail ? ` (${window.detail})` : ''}`)
     .join(', ');
   const additional = (usage?.additionalLimits || [])
     .map((limit) => {

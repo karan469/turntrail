@@ -1,7 +1,7 @@
 {
   "name": "context-bridge-vscode",
   "displayName": "Turntrail",
-  "description": "Continue developer agent sessions across Claude, Codex, and other tools from VS Code.",
+  "description": "Continue developer agent sessions across Claude, Codex, Copilot and other tools, and keep several Codex, Claude and GitHub Copilot accounts with their usage in one panel.",
   "version": "0.18.35",
   "publisher": "turntrail",
   "license": "MIT",
@@ -25,6 +25,9 @@
     "codex",
     "gemini",
     "cursor",
+    "copilot",
+    "github copilot",
+    "usage",
     "handoff",
     "agent",
     "session"
@@ -56,10 +59,12 @@
     "onCommand:turntrail.discoverClaude",
     "onCommand:turntrail.discoverCodex",
     "onCommand:turntrail.discoverGemini",
+    "onCommand:turntrail.discoverCopilot",
     "onCommand:turntrail.discoverCursor",
     "onCommand:turntrail.importLatestClaude",
     "onCommand:turntrail.importLatestCodex",
     "onCommand:turntrail.importLatestGemini",
+    "onCommand:turntrail.importLatestCopilot",
     "onCommand:turntrail.importLatestCursor",
     "onCommand:turntrail.handoffToClaudeExisting",
     "onCommand:turntrail.handoffToClaudeNew",
@@ -74,6 +79,7 @@
     "onCommand:turntrail.addCodexAccount",
     "onCommand:turntrail.addClaudeAccount",
     "onCommand:turntrail.addCopilotAccount",
+    "onCommand:turntrail.hideCopilotSection",
     "onCommand:turntrail.importCodexAccount",
     "onCommand:turntrail.importClaudeAccount",
     "onCommand:turntrail.signInAccount",
@@ -94,10 +100,12 @@
     "onCommand:contextBridge.discoverClaude",
     "onCommand:contextBridge.discoverCodex",
     "onCommand:contextBridge.discoverGemini",
+    "onCommand:contextBridge.discoverCopilot",
     "onCommand:contextBridge.discoverCursor",
     "onCommand:contextBridge.importLatestClaude",
     "onCommand:contextBridge.importLatestCodex",
     "onCommand:contextBridge.importLatestGemini",
+    "onCommand:contextBridge.importLatestCopilot",
     "onCommand:contextBridge.importLatestCursor",
     "onCommand:contextBridge.handoffToClaudeExisting",
     "onCommand:contextBridge.handoffToClaudeNew",
@@ -112,6 +120,7 @@
     "onCommand:contextBridge.addCodexAccount",
     "onCommand:contextBridge.addClaudeAccount",
     "onCommand:contextBridge.addCopilotAccount",
+    "onCommand:contextBridge.hideCopilotSection",
     "onCommand:contextBridge.importCodexAccount",
     "onCommand:contextBridge.importClaudeAccount",
     "onCommand:contextBridge.signInAccount",
@@ -183,6 +192,10 @@
       {
         "command": "turntrail.addCopilotAccount",
         "title": "Turntrail: Add GitHub Copilot Account"
+      },
+      {
+        "command": "turntrail.hideCopilotSection",
+        "title": "Turntrail: Hide GitHub Copilot Section"
       },
       {
         "command": "turntrail.importClaudeAccount",
@@ -281,6 +294,10 @@
         "title": "Turntrail: Discover Gemini Sessions"
       },
       {
+        "command": "turntrail.discoverCopilot",
+        "title": "Turntrail: Discover Copilot CLI Sessions"
+      },
+      {
         "command": "turntrail.discoverCursor",
         "title": "Turntrail: Discover Cursor Sessions"
       },
@@ -295,6 +312,10 @@
       {
         "command": "turntrail.importLatestGemini",
         "title": "Turntrail: Import Latest Gemini Session"
+      },
+      {
+        "command": "turntrail.importLatestCopilot",
+        "title": "Turntrail: Import Latest Copilot CLI Session"
       },
       {
         "command": "turntrail.importLatestCursor",
@@ -601,6 +622,9 @@
         },
         {
           "command": "turntrail.discoverCursor"
+        },
+        {
+          "command": "turntrail.discoverCopilot"
         },
         {
           "command": "turntrail.createHandoff",

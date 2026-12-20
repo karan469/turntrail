@@ -10,7 +10,7 @@ Turntrail is a local, vendor-neutral handoff layer for developers who switch bet
 - 🧾 **Lossless** — native transcripts are imported verbatim as JSONL. No AI summary in the core flow.
 - ✂️ **Lean handoffs** — duplicate turns are collapsed, noisy tool output is trimmed, inline screenshots are stripped, and common credential formats are redacted before export.
 - 🧰 **Two ways to use it** — a `turntrail` CLI and a VS Code extension (works in forks like Cursor, Windsurf, and Google Antigravity).
-- 👥 **Many accounts, one panel** — keep several Codex subscriptions and Claude accounts signed in at once, see what each has left, and switch the official tools between them. GitHub Copilot accounts signed in to the editor show their monthly allowances alongside them.
+- 👥 **Many accounts, one panel** — keep several Codex subscriptions and Claude accounts signed in at once, see what each has left, and switch the official tools between them. GitHub Copilot accounts show their AI Credits and other monthly allowances alongside them, read from the Copilot CLI, `gh` or editor login you already have.
 
 ---
 
@@ -88,6 +88,7 @@ turntrail discover --provider claude            # find native Claude Code sessio
 turntrail import-native --provider claude --last # import the most recent one
 turntrail import-native --provider gemini --last # Gemini CLI also works
 turntrail import-native --provider cursor --last # as does Cursor Agent
+turntrail import-native --provider copilot --last # and GitHub Copilot CLI
 turntrail snapshot                              # capture git + file state
 turntrail export --to codex                     # write a handoff for Codex
 ```
@@ -242,7 +243,7 @@ normalized local ledger; native transcript paths are not sent into the webview.
 **Commands** (Command Palette → “Turntrail: …”):
 
 - **Sessions and handoffs:** Discover / Import Latest (Claude·Codex·Gemini·Cursor), Handoff to New/Existing (Claude·Codex), Create Handoff, Open Latest Handoff, Copy Latest Handoff Prompt, Refresh Sessions, Open / Focus / Close Managed CLI Session.
-- **Accounts:** Add / Import Account (either provider, or Claude·Codex directly), Sign In, Recover Account Login from Backup, Repair Account Login, Move Codex Login to Another Device, Switch Account, Undo Account Switch, Open Terminal for Account, Refresh Account Quota, Use Codex Banked Reset, Rename Account, Remove Account, Show Raw Response.
+- **Accounts:** Add / Import Account (any provider, or Claude·Codex·GitHub Copilot directly), Hide GitHub Copilot Section, Sign In, Recover Account Login from Backup, Repair Account Login, Move Codex Login to Another Device, Switch Account, Undo Account Switch, Open Terminal for Account, Refresh Account Quota, Use Codex Banked Reset, Rename Account, Remove Account, Show Raw Response.
 - **Maintenance and usage:** Toggle Background Account Maintenance, Run Account Maintenance Now, Keep Claude Code Chats (Set Retention to 10 Years), Refresh Usage Statistics.
 
 **Settings** (`turntrail.*`):
@@ -323,11 +324,15 @@ a promise that every model is available; provider-reported plan and model entitl
 authority. A successful usage read also reconciles a changed provider plan, so upgrades and
 downgrades do not leave a stale badge in the panel.
 
-A third section, **GitHub Copilot**, shows the monthly premium-request, chat and completion
-allowances of every GitHub account you add from those signed in to the editor. Turntrail borrows the
-editor's GitHub token for each read and stores no Copilot credential. It does not switch Copilot
-accounts: Copilot always uses the account chosen in the editor's Accounts menu. See the
-[extension README](packages/vscode/README.md#github-copilot) for details.
+A third section, **GitHub Copilot**, appears once Copilot is in use on the machine. It shows each
+added GitHub account's AI Credits (or premium requests on annual plans), chat and completion
+allowances. Accounts come from logins already there - Copilot CLI's own, the GitHub CLI's, a token
+variable - or from the editor's GitHub sign-in, so there is usually nothing to sign in to. Turntrail
+reads the token for each usage read and stores no Copilot credential. It does not switch Copilot
+accounts. Copilot CLI chats also count in Usage Statistics and can be handed off from the Sessions
+list. See the [extension README](packages/vscode/README.md#github-copilot) for details. From a
+terminal, `turntrail account add-copilot` adds one and `turntrail accounts --provider copilot` lists
+them.
 
 ### The mechanism is one environment variable
 

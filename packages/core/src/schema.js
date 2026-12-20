@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export const PROVIDERS = new Set(['openai', 'anthropic', 'google', 'cursor', 'codex', 'claude', 'gemini', 'other', 'unknown']);
+export const PROVIDERS = new Set(['openai', 'anthropic', 'google', 'github', 'cursor', 'codex', 'claude', 'gemini', 'copilot', 'other', 'unknown']);
 export const SURFACES = new Set(['cli', 'ide', 'desktop', 'web', 'api', 'unknown']);
 export const ROLES = new Set(['user', 'assistant', 'tool', 'system', 'unknown']);
 
@@ -9,6 +9,7 @@ export function normalizeProvider(provider = 'unknown') {
   if (value === 'codex' || value === 'openai' || value === 'chatgpt') return 'openai';
   if (value === 'claude' || value === 'anthropic') return 'anthropic';
   if (value === 'gemini' || value === 'google') return 'google';
+  if (value === 'copilot' || value === 'github' || value === 'github-copilot') return 'github';
   if (value === 'cursor-agent' || value === 'agent') return 'cursor';
   return PROVIDERS.has(value) ? value : 'unknown';
 }

@@ -11,6 +11,7 @@ import { deadLogin, deadLoginError } from './renewals.js';
 import { claudeApiHeaders } from './claude-oauth.js';
 import { providerFetch } from './http.js';
 import { fetchCopilotUsage } from './copilot.js';
+import { readCopilotTerminalAuth } from './copilot-logins.js';
 import {
   ProviderContractError,
   PROVIDER_CONTRACTS,
@@ -224,16 +225,19 @@ export async function getClaudeUsage(accountId, options = {}) {
   return usage;
 }
 
-// Copilot's credential belongs to the editor's GitHub sign-in, so the host
-// supplies `readCopilotAuth(accountId)` returning `{ accessToken, login }` - or
-// nothing when that account is not signed in. Without a host to ask, only a
-// cached reading can be served.
+// Turntrail holds no Copilot credential. An editor host supplies
+// `readCopilotAuth(accountId)`, which borrows the editor's GitHub sign-in and
+// falls back to a login already on this machine; without a host (the CLI),
+// the account's terminal login - Copilot CLI, `gh`, or a token variable - is
+// read for this one request. Either returns `{ accessToken, login }`, or
+// nothing when the account is not signed in anywhere.
 export async function getCopilotUsage(accountId, options = {}) {
   const read = async (id, opts) => {
-    if (typeof opts.readCopilotAuth !== 'function') {
-      throw new Error('GitHub Copilot usage is read through the editor\'s GitHub sign-in. Refresh it from the Turntrail panel.');
-    }
-    return opts.readCopilotAuth(id, opts);
+    const account = await getAccount(id, opts);
+    const auth = typeof opts.readCopilotAuth === 'function'
+      ? await opts.readCopilotAuth(id, opts)
+      : await readCopilotTerminalAuth(account, opts);
+    return auth ? { githubAccountId: account?.githubAccountId, ...auth } : auth;
   };
   const usage = await getUsage(accountId, read, fetchCopilotUsage, options);
   await reconcileUsagePlan(accountId, usage, options);
