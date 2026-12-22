@@ -23,7 +23,17 @@ Turntrail reaches the item only through `/usr/bin/security`, as Claude Code does
 - `security -i` takes `add-generic-password -U -a <user> -s <service> -X <hex>` on stdin to write it. A
   line longer than its buffer (somewhere between 4,068 and 4,128 bytes on macOS 26) is cut, not refused, and
   the cut command can still store a truncated value, so writes over 4,000 bytes are refused. Every write is
-  read back.
+  read back, and a switch whose write reads back wrong puts the previous login back.
+
+Claude Code keeps MCP server logins (`mcpOAuth`) in the same item, and with many of them the item outgrows
+that limit (about 1,950 bytes of JSON); Claude Code then writes it on its command line. Turntrail never puts
+a secret on a command line, so before idle maintenance spends a refresh token it checks that the renewed login
+will fit. If it will not, the renewal is left to Claude Code, and maintenance reports the login as stale with
+that reason. If a write still fails after a renewal, the renewed login is kept in Turntrail's copy of the
+account and written back on the next pass.
+
+Deleting the active account's credentials removes the item and, if there is one, a `~/.claude/.credentials.json`
+left by an earlier Turntrail switch, which Claude Code would otherwise fall back to. Both are backed up first.
 
 ## Failure behavior
 

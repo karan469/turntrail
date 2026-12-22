@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureDir, pathExists, readJson } from '../fs-utils.js';
@@ -11,8 +12,8 @@ import { withUniqueAccountIdentity } from './identity.js';
 import { claudeKeychainItem, isKeychainItem } from './claude-keychain.js';
 import {
   assertManagedCredentialIdentity, assertSameCredentialIdentity, backupCredential, bindCredentialIdentity,
-  credentialBytes, credentialChangedError, credentialDirectory, equalBytes, removeCredential, replaceCredential,
-  withCredentialTransaction
+  credentialBackupsRoot, credentialBytes, credentialChangedError, credentialDirectory, equalBytes, removeCredential,
+  replaceCredential, withCredentialTransaction
 } from './credential-safety.js';
 
 export const CLAUDE_PROVIDER = 'claude';
@@ -42,11 +43,20 @@ export function claudeCredentialsPath(home) {
 // whenever it exists. With neither, a new login goes where Claude Code would
 // put it. Turntrail's own account homes are always files.
 export async function claudeCredentialLocation(home, options = {}) {
+  return (await locateClaudeCredential(home, options)).file;
+}
+
+// The location and what it holds, from one read: on macOS every Keychain read
+// starts a `security` process, so callers carry these bytes along rather than
+// read the item again.
+async function locateClaudeCredential(home, options) {
   const file = claudeCredentialsPath(home);
   const item = liveClaudeKeychainItem(home, options);
-  if (!item) return file;
-  if ((await item.read()) !== null) return item;
-  return (await credentialBytes(file)) === null ? item : file;
+  if (!item) return { file, bytes: await credentialBytes(file) };
+  const itemBytes = await item.read();
+  if (itemBytes !== null) return { file: item, bytes: itemBytes };
+  const fileBytes = await credentialBytes(file);
+  return fileBytes === null ? { file: item, bytes: null } : { file, bytes: fileBytes };
 }
 
 // Only the real user's stock `~/.claude` has a known Keychain item. A
@@ -114,11 +124,37 @@ export function claudeEnv(accountId, options = {}) {
 // credential alone cannot say who signed in: unlike Codex there is no JWT to
 // decode, and the email is only ever recorded in the config.
 export async function readClaudeAuth(home, options = {}) {
+  if (liveClaudeKeychainItem(home, options)) return readClaudeKeychainAuth(home, options);
   const state = await readClaudeCredentialState(home, options);
   if (state.kind === 'missing') return null;
   const profile = await readClaudeProfile(home, options);
   if (!equalBytes(await credentialBytes(state.file), state.bytes)) throw credentialChangedError();
   return claudeAuthFromState(state, profile);
+}
+
+// The same consistency check, turned around. Reading the Keychain again would
+// start a second `security` process on every read of the active account, so
+// the config, a plain file, is read on both sides of the one Keychain read: a
+// switch that rewrote it in between stops the read the same way.
+async function readClaudeKeychainAuth(home, options) {
+  const configFile = claudeConfigPath(home, options);
+  const configBefore = await readConfigBytes(configFile);
+  const state = await readClaudeCredentialState(home, options);
+  if (state.kind === 'missing') return null;
+  const configAfter = await readConfigBytes(configFile);
+  if (!equalBytes(configAfter, configBefore)) throw credentialChangedError();
+  return claudeAuthFromState(state, profileFromConfigBytes(configAfter));
+}
+
+// As readClaudeProfile: a config that is missing, unreadable or half-written
+// means no profile, never an unreadable account.
+async function readConfigBytes(file) {
+  try { return await fs.readFile(file); } catch { return null; }
+}
+
+function profileFromConfigBytes(bytes) {
+  if (bytes === null) return undefined;
+  try { return JSON.parse(bytes.toString('utf8'))?.oauthAccount; } catch { return undefined; }
 }
 
 function claudeAuthFromState(state, profile) {
@@ -145,8 +181,7 @@ function claudeAuthFromState(state, profile) {
 // token strings blank. That state is repairable, unlike malformed JSON: no
 // process can authenticate with it, and retaining it only forces another login.
 async function readClaudeCredentialState(home, options = {}) {
-  const file = await claudeCredentialLocation(home, options);
-  const bytes = await credentialBytes(file);
+  const { file, bytes } = await locateClaudeCredential(home, options);
   if (bytes === null) return { kind: 'missing', file, bytes };
 
   let raw;
@@ -166,8 +201,7 @@ async function claudeSnapshot(home, options, replacement = false) {
   // old credential bytes. Preserve them without interpreting their identity.
   let state;
   if (replacement) {
-    const file = await claudeCredentialLocation(home, options);
-    state = { file, bytes: await credentialBytes(file) };
+    state = await locateClaudeCredential(home, options);
   } else {
     state = await readClaudeCredentialState(home, options);
   }
@@ -233,11 +267,11 @@ export async function importClaudeAuth(accountId, sourceHome, options = {}) {
 }
 
 async function importClaudeAuthUnlocked(accountId, sourceHome, options) {
-  const source = await claudeCredentialLocation(sourceHome, options);
-  if ((await credentialBytes(source)) === null) {
+  const snapshot = await claudeSnapshot(sourceHome, options);
+  const source = snapshot.file;
+  if (snapshot.bytes === null) {
     throw new Error(`No Claude login found ${isKeychainItem(source) ? 'in' : 'at'} ${source}. Run \`claude\` and sign in first, or pick another directory.`);
   }
-  const snapshot = await claudeSnapshot(sourceHome, options);
   const sourceAuth = snapshot.auth;
   if (!sourceAuth?.accessToken) throw new Error(`The Claude credential ${isKeychainItem(source) ? 'in' : 'at'} ${source} has no usable login.`);
 
@@ -352,6 +386,12 @@ async function purgeActiveClaudeAccountUnlocked(accountId, options) {
   if (config) delete config.oauthAccount;
   await backupCredential(snapshot.file, options, snapshot.bytes);
   await assertClaudeSnapshot(snapshot);
+  // Claude Code falls back to the file once no Keychain item is left, and
+  // earlier Turntrail versions wrote that file on every macOS switch. Left
+  // behind, it would sign Claude Code straight back in, perhaps as another
+  // account. It goes first, backed up like the item, so that a failure part
+  // way leaves Claude Code on the login being deleted rather than an older one.
+  if (isKeychainItem(snapshot.file)) await removeCredential(claudeCredentialsPath(target), options);
   await removeCredential(snapshot.file, options, snapshot.bytes);
   if (config) await replaceCredential(configPath, `${JSON.stringify(config, null, 2)}\n`, options, snapshot.configBytes);
   return true;
@@ -511,8 +551,14 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
   const due = options.forceRefresh || (Number.isFinite(expiresAt) && expiresAt - refreshSkewMs <= Date.now());
   let credential = sourceState.raw;
   let refreshed = false;
+  let liveWriteError;
 
-  if (due) {
+  // Renewing spends the refresh token Claude Code holds, so first make sure the
+  // renewed login can be written back to it. One that cannot is left for Claude
+  // Code to renew itself, which it does whenever it runs.
+  const renewalBlocked = due && !renewedLoginFits(liveState.file, credential) ? CLAUDE_KEYCHAIN_TOO_LARGE : undefined;
+
+  if (due && !renewalBlocked) {
     // Re-check immediately before consuming a single-use refresh token. This
     // narrows the unavoidable gap between OS process inspection and the token
     // request without ever racing a Claude process that is already visible.
@@ -530,17 +576,36 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
         const tokens = await refreshClaudeToken(current.refreshToken, renewalOptions);
         credential = claudeCredentialWithTokens(credential, tokens);
         await backupCredential(liveState.file, options, storedCredentialBytes(liveState.file, credential));
-        await assertClaudeSnapshot(liveState);
         // Saved before the renewal is recorded as done.
-        await writeClaudeCredentialFile(liveState.file, credential, options, liveState.bytes);
+        try {
+          await assertClaudeSnapshot(liveState);
+          await writeClaudeCredentialFile(liveState.file, credential, options, liveState.bytes);
+        } catch (error) {
+          // The old refresh token is spent now, so the new login must not be
+          // left only in a backup. Turntrail's copy keeps it, and the next
+          // pass, finding that copy newer, writes it back to Claude Code.
+          await writeClaudeCredentialFile(managedState.file, credential, options, managedState.bytes);
+          liveWriteError = error;
+        }
         refreshed = true;
         return tokens;
       }
     }, options);
   }
 
+  if (liveWriteError) {
+    const error = new Error(
+      `Turntrail renewed this Claude login but could not write it to ${liveState.file}: ${liveWriteError.message} ` +
+        'The renewed login is kept in Turntrail\'s copy of the account, and the next maintenance pass writes it back.'
+    );
+    error.code = liveWriteError.code;
+    throw error;
+  }
+
   const repaired = !live;
-  if (!refreshed) {
+  // Claude Code's own login needs writing only when the credential did not come
+  // from it; rewriting it with what it already holds changes nothing.
+  if (!refreshed && sourceState !== liveState) {
     await assertClaudeSnapshot(liveState);
     await writeClaudeCredentialFile(liveState.file, credential, options, liveState.bytes);
   }
@@ -559,8 +624,20 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
     active: true,
     refreshed,
     repaired,
-    synchronized: credentialsDiffer(managedState.raw, credential)
+    synchronized: credentialsDiffer(managedState.raw, credential),
+    ...(renewalBlocked && { renewalBlocked })
   };
+}
+
+export const CLAUDE_KEYCHAIN_TOO_LARGE = 'claude-keychain-too-large';
+
+// Room for a renewed login to come back longer than the one it replaces:
+// different tokens, an added scope. Hundreds of bytes past anything observed.
+const RENEWAL_GROWTH_BYTES = 256;
+
+function renewedLoginFits(location, credential) {
+  if (!isKeychainItem(location)) return true;
+  return location.fits(storedCredentialBytes(location, credential).length + RENEWAL_GROWTH_BYTES);
 }
 
 function sameClaudeProfile(left, right) {
@@ -618,15 +695,30 @@ async function replaceClaudeLogin(snapshot, bytes, profile, options) {
   await assertClaudeSnapshot(snapshot);
   await backupCredential(snapshot.file, options, snapshot.bytes);
   await backupCredential(snapshot.configFile, options, snapshot.configBytes);
-  await replaceCredential(snapshot.file, stored, options, snapshot.bytes);
   try {
+    await replaceCredential(snapshot.file, stored, options, snapshot.bytes);
     await replaceCredential(snapshot.configFile, configBytes, options, snapshot.configBytes);
   } catch (error) {
-    if (equalBytes(await credentialBytes(snapshot.file), stored)) {
-      if (snapshot.bytes === null) await removeCredential(snapshot.file, options, stored);
-      else await replaceCredential(snapshot.file, snapshot.bytes, options, stored);
-    }
+    await rollBackClaudeLogin(snapshot, stored, error, options);
     throw error;
+  }
+}
+
+// Put the previous login back if this operation is what replaced it: either
+// the write landed, or a Keychain write read back as something other than
+// what was sent. Anything else in its place is another writer's, and stays.
+// Whatever is there is backed up before it is replaced. A rollback that fails
+// is added to the original error rather than hiding it.
+async function rollBackClaudeLogin(snapshot, stored, error, options) {
+  try {
+    const current = await credentialBytes(snapshot.file);
+    if (equalBytes(current, snapshot.bytes)) return;
+    if (!equalBytes(current, stored) && error?.code !== 'CREDENTIAL_READBACK_MISMATCH') return;
+    if (snapshot.bytes === null) await removeCredential(snapshot.file, options, current);
+    else await replaceCredential(snapshot.file, snapshot.bytes, options, current);
+  } catch (rollbackError) {
+    error.message += ` Turntrail could not put the previous login back either (${rollbackError.message}); ` +
+      `it is saved under ${credentialBackupsRoot(options)}.`;
   }
 }
 
@@ -797,11 +889,17 @@ const EXPIRY_SKEW_MS = 60 * 1000;
 // "invalid_grant". Tokens drift precisely in that case, so the match falls back
 // to identity - email and organization, which do not rotate.
 export async function isActiveClaudeAccount(accountId, options = {}) {
+  return Boolean(await activeClaudeLogin(accountId, options));
+}
+
+// The live login when this account is the one in use, else null: the answer
+// and the login it was read from, so a caller never reads it a second time.
+async function activeClaudeLogin(accountId, options) {
   const live = await readClaudeAuth(defaultClaudeHome(options), options);
-  if (!live?.accessToken && !live?.refreshToken) return false;
+  if (!live?.accessToken && !live?.refreshToken) return null;
   const auth = await readClaudeAuth(claudeHome(accountId, options), options);
   await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, auth, options);
-  return sameClaudeIdentity(live, auth);
+  return sameClaudeIdentity(live, auth) ? live : null;
 }
 
 // Preserve refresh-token rotations performed by the live Claude Code process
@@ -853,8 +951,8 @@ async function ensureClaudeAccessTokenUnlocked(accountId, options) {
   // in the default home instead of refreshing our snapshot. Refreshing it here
   // would race Claude Code for the rotating refresh token and leave one side
   // holding a dead one - the cause of "invalid_grant" on the account in use.
-  if (!options.offline && !options.allowActiveRefresh && (await isActiveClaudeAccount(accountId, options))) {
-    const live = await readClaudeAuth(defaultClaudeHome(options), options);
+  const live = options.offline || options.allowActiveRefresh ? null : await activeClaudeLogin(accountId, options);
+  if (live) {
     await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, live, options);
     assertSameCredentialIdentity(CLAUDE_PROVIDER, auth, live);
     if (live?.accessToken) return live;

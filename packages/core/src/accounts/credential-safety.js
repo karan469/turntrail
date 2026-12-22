@@ -129,7 +129,7 @@ export async function credentialBytes(file) {
 export async function backupCredential(file, options = {}, bytes) {
   const contents = bytes === undefined ? await credentialBytes(file) : bytes;
   if (contents === null) return undefined;
-  const root = credentialDirectory(path.join(accountsRoot(options), 'credential-backups'));
+  const root = credentialDirectory(credentialBackupsRoot(options));
   const source = credentialSource(file);
   const folder = credentialDirectory(path.join(root, hash(source)));
   await fs.mkdir(folder, { recursive: true, mode: 0o700 });
@@ -172,8 +172,14 @@ export async function replaceCredential(file, contents, options = {}, expected) 
   // A Keychain write cannot be renamed into place, so read it back. Both the
   // old and the new value are already in credential-backups.
   if (!equalBytes(await credentialBytes(file), bytes)) {
-    throw new Error(`Turntrail wrote ${file.label} but reads back something else. The previous login is saved under ${path.join(accountsRoot(options), 'credential-backups')}.`);
+    const error = new Error(`Turntrail wrote ${file.label} but reads back something else. The previous login is saved under ${credentialBackupsRoot(options)}.`);
+    error.code = 'CREDENTIAL_READBACK_MISMATCH';
+    throw error;
   }
+}
+
+export function credentialBackupsRoot(options = {}) {
+  return path.join(accountsRoot(options), 'credential-backups');
 }
 
 export async function removeCredential(file, options = {}, expected) {

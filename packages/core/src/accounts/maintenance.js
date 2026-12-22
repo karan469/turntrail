@@ -178,6 +178,9 @@ async function maintainClaudeAccount(account, options) {
     let revalidated = false;
     let details = maintained;
     if (usage?.requiresRevalidation) {
+      if (maintained.renewalBlocked) {
+        return result(account, 'stale', { ...maintained, error: CLAUDE_KEYCHAIN_TOO_LARGE_MESSAGE });
+      }
       details = await maintainIdleClaudeLogin(account.id, { ...options, forceRefresh: true });
       usage = await getClaudeUsage(account.id, maintenanceUsageOptions(options));
       revalidated = true;
@@ -225,6 +228,10 @@ async function maintainClaudeAccount(account, options) {
     revalidated
   });
 }
+
+const CLAUDE_KEYCHAIN_TOO_LARGE_MESSAGE =
+  'Claude Code\'s login in the macOS Keychain is too large for Turntrail to write back without putting it on a ' +
+  'command line, so Turntrail does not renew it. Start Claude Code and it renews the login itself.';
 
 function maintenanceUsageOptions(options) {
   return {
