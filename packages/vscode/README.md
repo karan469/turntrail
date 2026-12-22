@@ -252,8 +252,15 @@ the extension reads it directly. Credentials are written `0600`. **Your existing
 `~/.codex` and `~/.claude` are never touched by signing in or adding an account**; only
 *switching* writes there, and it backs up what it replaces first.
 
-macOS keeps Claude credentials in the Keychain rather than a file, so there is nothing to copy or
-adopt there.
+On macOS Claude Code keeps its login in the Keychain (the `Claude Code-credentials` item) rather than
+in `~/.claude/.credentials.json`. **Use the login on this machine** adopts it from there, and Turntrail
+treats that item as the live login, as it does the file on Linux and Windows: it reads the account's limits
+with Claude Code's own token, and only the same events that write the file elsewhere (an explicit switch,
+or renewing the login while Claude Code is not running) write the item. It goes to `security` on stdin,
+never on a command line, after a backup. A login too long for `security` to take that way is refused
+rather than cut short. Turntrail's copy of each account is a `0600` file under `~/.turntrail`, as on the
+other platforms. With `CLAUDE_CONFIG_DIR` set, Claude Code names its item differently, and Turntrail keeps
+using the file there.
 
 Turntrail checks who signed in before saving anything. Signing in to an account that is already
 connected names its existing card and offers **Sign in to existing account** instead of creating a

@@ -15,9 +15,11 @@ const contracts = {
     }
   },
   claude: {
-    version: 'claude-observed-v1',
+    version: 'claude-observed-v2',
     stability: 'observed-private',
-    credentials: { file: '.credentials.json', schema: 'claude-credentials-v1' },
+    // On macOS Claude Code keeps the same JSON in a Keychain generic password
+    // (account: the macOS user name) and reads the file only without one.
+    credentials: { file: '.credentials.json', macosKeychainService: 'Claude Code-credentials', schema: 'claude-credentials-v1' },
     oauth: {
       clientId: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
       authorizeUrl: 'https://claude.ai/oauth/authorize',

@@ -8,6 +8,23 @@ client identifiers, request formats, credential layouts, and response fields may
 changes. The current assumptions are centralized and versioned in
 `packages/core/src/accounts/provider-contracts.js`.
 
+## Claude Code's login on macOS
+
+On macOS Claude Code keeps its login in the login Keychain: a generic password whose service is
+`Claude Code-credentials` and whose account is the macOS user name, holding the same JSON as
+`.credentials.json`, written compactly. It reads the file only when there is no such item. With
+`CLAUDE_CONFIG_DIR` set the item has another name, which Turntrail does not guess; it keeps the file there.
+
+Turntrail reaches the item only through `/usr/bin/security`, as Claude Code does:
+
+- `find-generic-password -a <user> -s <service> -w` reads it. `security` prints a printable ASCII value as
+  text and any other value as hex; exit code 44 means no item, and any other failure stops the operation,
+  because a Keychain that cannot be read must never look like a signed-out one.
+- `security -i` takes `add-generic-password -U -a <user> -s <service> -X <hex>` on stdin to write it. A
+  line longer than its buffer (somewhere between 4,068 and 4,128 bytes on macOS 26) is cut, not refused, and
+  the cut command can still store a truncated value, so writes over 4,000 bytes are refused. Every write is
+  read back.
+
 ## Failure behavior
 
 Every successful token, profile, credential, and quota boundary is validated before its data is used. A

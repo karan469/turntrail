@@ -335,8 +335,10 @@ removes the live default provider login after confirming the provider is stopped
 configuration such as project history is preserved. A malformed Claude config is never replaced
 during switching or deletion: the operation stops and leaves both live files unchanged.
 
-On macOS Claude keeps credentials in the Keychain rather than a file, so the adopt and paste methods
-have nothing to read there; the two OAuth methods work everywhere.
+On macOS Claude Code keeps the live login in the Keychain (`Claude Code-credentials`) rather than a file.
+Adopting reads it from there, and switching and idle renewal write it there, through `security` on stdin
+with the same backups and changed-underneath checks as the file. Pasting still takes a `.credentials.json`
+from another machine; the two OAuth methods work everywhere.
 
 ### Switching
 

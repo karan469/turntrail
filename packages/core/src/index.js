@@ -194,6 +194,7 @@ export {
   backfillClaudeProfile,
   claudeMaintenanceAccountId,
   claudeConfigPath,
+  claudeCredentialLocation,
   claudeCredentialsPath,
   claudeEnv,
   claudeHome,

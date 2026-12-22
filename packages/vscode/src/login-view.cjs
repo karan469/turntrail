@@ -770,8 +770,8 @@ function claudeCards() {
         </div>
         <p class="note">On the signed-in machine the file is at <code>~/.claude/.credentials.json</code>
           (<code>%USERPROFILE%\\.claude\\.credentials.json</code> on Windows). Treat it like a password.
-          Choosing a file keeps the contents out of this page entirely. macOS keeps this in the
-          Keychain instead, so there is no file to copy there.</p>
+          Choosing a file keeps the contents out of this page entirely. On a Mac, Claude Code keeps
+          its login in the Keychain instead; use <b>Use the login already on this machine</b> for that one.</p>
       </div>
     </section>`;
 }

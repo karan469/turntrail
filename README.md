@@ -385,9 +385,10 @@ runs, against the same client id, and writes the credential itself.
 > without notice; the flow is written to fail loudly rather than silently when they do.
 
 Four Claude methods: browser via a loopback callback on port 54545, an authorization code needing no
-local port (for SSH and containers), adopting the login already at `~/.claude`, or pasting a
-`.credentials.json` from another machine. macOS keeps Claude credentials in the Keychain rather than
-a file, so the adopt and paste methods have nothing to read there.
+local port (for SSH and containers), adopting the login Claude Code already has, or pasting a
+`.credentials.json` from another machine. On Linux and Windows the existing login is `~/.claude/.credentials.json`;
+on macOS Claude Code keeps it in the Keychain (`Claude Code-credentials`), and Turntrail adopts it, reads
+its limits and keeps it renewed from there, exactly as it does with the file elsewhere.
 
 For both agents, choosing a file rather than pasting keeps the credential out of the panel entirely.
 Credentials are written `0600`, and secrets go to stdin, never argv.

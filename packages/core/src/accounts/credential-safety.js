@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withFileLock, writeFileAtomic } from '../fs-utils.js';
 import { accountsRoot, getAccount, updateAccount } from './store.js';
+import { isKeychainItem } from './claude-keychain.js';
 
 const transactions = new AsyncLocalStorage();
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -111,7 +112,10 @@ export async function bindCredentialIdentity(id, provider, auth, options = {}) {
   }
 }
 
+// A credential lives in a file, or (for Claude Code on macOS) in a Keychain
+// item that reads and writes whole values the same way.
 export async function credentialBytes(file) {
+  if (isKeychainItem(file)) return file.read();
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Credential storage must be a regular file, not a symbolic link.');
@@ -126,10 +130,11 @@ export async function backupCredential(file, options = {}, bytes) {
   const contents = bytes === undefined ? await credentialBytes(file) : bytes;
   if (contents === null) return undefined;
   const root = credentialDirectory(path.join(accountsRoot(options), 'credential-backups'));
-  const folder = credentialDirectory(path.join(root, hash(path.resolve(file))));
+  const source = credentialSource(file);
+  const folder = credentialDirectory(path.join(root, hash(source)));
   await fs.mkdir(folder, { recursive: true, mode: 0o700 });
   try {
-    await fs.writeFile(path.join(folder, 'source.json'), `${JSON.stringify({ source: path.resolve(file) })}\n`, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(path.join(folder, 'source.json'), `${JSON.stringify({ source })}\n`, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
@@ -159,7 +164,29 @@ export async function replaceCredential(file, contents, options = {}, expected) 
   await backupCredential(file, options, before);
   await backupCredential(file, options, bytes);
   if (!equalBytes(await credentialBytes(file), before)) throw credentialChangedError();
-  await writeFileAtomic(file, bytes, { mode: 0o600 });
+  if (!isKeychainItem(file)) {
+    await writeFileAtomic(file, bytes, { mode: 0o600 });
+    return;
+  }
+  await file.write(bytes);
+  // A Keychain write cannot be renamed into place, so read it back. Both the
+  // old and the new value are already in credential-backups.
+  if (!equalBytes(await credentialBytes(file), bytes)) {
+    throw new Error(`Turntrail wrote ${file.label} but reads back something else. The previous login is saved under ${path.join(accountsRoot(options), 'credential-backups')}.`);
+  }
+}
+
+export async function removeCredential(file, options = {}, expected) {
+  const before = await credentialBytes(file);
+  if (expected !== undefined && !equalBytes(before, expected)) throw credentialChangedError();
+  if (before === null) return;
+  await backupCredential(file, options, before);
+  if (isKeychainItem(file)) await file.remove();
+  else await fs.rm(file, { force: true });
+}
+
+function credentialSource(file) {
+  return isKeychainItem(file) ? file.id : path.resolve(file);
 }
 
 export function equalBytes(left, right) {
