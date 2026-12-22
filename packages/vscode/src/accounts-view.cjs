@@ -1012,9 +1012,13 @@ function renderRow(row) {
   else if (!row.signedIn) status = row.active ? 'Selected login needs sign-in' : 'Not signed in';
   else if (row.renewingLogin) status = 'Waiting for Claude Code to renew this login';
   else if (row.error) status = esc(row.error);
+  // A refresh that failed keeps the last good numbers. Say why they are old,
+  // or the card just reads "Usage stale" after every press of refresh.
+  else if (row.staleReason) status = 'Not refreshed since ' + esc(when(row.fetchedAt)) + ': ' + esc(row.staleReason);
   // "Limit reached" on its own leaves the one question that matters
-  // unanswered. The resume time is the whole reason to look at the card.
-  else if (row.limitReached) status = 'Limit reached' + (row.resumesAt ? ' · ' + until(row.resumesAt) : '');
+  // unanswered. The resume time is the whole reason to look at the card; the
+  // health label already says the limit was reached.
+  else if (row.limitReached) status = row.resumesAt ? until(row.resumesAt) : '';
   else if (!row.loaded) status = 'Quota not read';
   else if (typeof row.remaining !== 'number') status = 'Quota unavailable';
   // The meters already carry each window's reset, so repeating the soonest here

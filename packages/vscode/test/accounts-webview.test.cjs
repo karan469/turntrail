@@ -330,3 +330,20 @@ test('the move button runs the move command for that account', async () => {
     ['turntrail.moveAccountLogin', 'idle', true]
   ]);
 });
+
+test('a card whose refresh failed says why its numbers are old, and a limit is named once', async () => {
+  const p = await page();
+  const row = { id: 'idle', label: 'Idle', provider: 'codex', email: 'idle@example.com', signedIn: true, loaded: true,
+    remaining: 52, fetchedAt: new Date(Date.now() - 3600000).toISOString(),
+    staleReason: 'Codex is still running: codex.exe (PID 7).',
+    windows: [{ label: 'weekly', remaining: 52, resetsAt: new Date(Date.now() + 86400000).toISOString() }],
+    health: { label: 'Usage stale', tone: 'warn' } };
+  const html = vm.runInContext('renderRow(' + JSON.stringify(row) + ')', p.context);
+  assert.match(html, /Usage stale<\/b> &middot; Not refreshed since .+?: Codex is still running: codex\.exe \(PID 7\)\./);
+
+  const limited = vm.runInContext('renderRow(' + JSON.stringify({ ...row, staleReason: undefined, limitReached: true,
+    remaining: 0, resumesAt: new Date(Date.now() + 2 * 3600000).toISOString(),
+    health: { label: 'Limit reached', tone: 'crit' } }) + ')', p.context);
+  assert.match(limited, /Limit reached<\/b> &middot; resets in 2h/);
+  assert.equal(limited.match(/Limit reached/g).length, 1);
+});

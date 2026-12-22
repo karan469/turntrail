@@ -205,7 +205,20 @@ export async function getCodexUsage(accountId, options = {}) {
   // renewed inside the proactive window before its access token expires. The
   // active account is left for Codex to refresh. A caller can still override
   // refreshSkewMs.
-  const read = (id, opts) => ensureCodexAccessToken(id, { refreshSkewMs: CODEX_PROACTIVE_REFRESH_MS, ...opts });
+  //
+  // Renewing early is a convenience, and it needs every Codex client closed. An
+  // open Codex extension in any editor would otherwise turn every read of an
+  // idle account into a stale reading for the last three days of a token that
+  // still works. So when only the early renewal is blocked, read with the
+  // current token; once it has actually expired, the block stands.
+  const read = async (id, opts) => {
+    try {
+      return await ensureCodexAccessToken(id, { refreshSkewMs: CODEX_PROACTIVE_REFRESH_MS, ...opts });
+    } catch (error) {
+      if (error?.code !== 'PROVIDER_RUNNING' || Number.isFinite(opts.refreshSkewMs)) throw error;
+      return ensureCodexAccessToken(id, opts);
+    }
+  };
   const usage = await getUsage(accountId, read, fetchCodexUsage, options);
   await reconcileUsagePlan(accountId, usage, options);
   return usage;

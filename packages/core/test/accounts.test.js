@@ -1033,3 +1033,45 @@ test('activating a different Codex account is blocked while Codex is running', a
   const live = await readCodexAuth(defaultHome);
   assert.equal(live.accessToken, 'current-access');
 });
+
+// An open Codex extension in any editor blocks renewing an idle login. That
+// block must not stop a usage read while the login's access token still works,
+// or every idle card goes stale for the last three days of each token.
+test('a Codex usage read uses a still-valid token when Codex blocks renewing it early', async () => {
+  const { home, options } = await sandbox();
+  const scoped = {
+    ...options,
+    defaultCodexHome: path.join(home, '.codex'),
+    agentProcesses: [{ pid: 42, name: 'codex.exe' }]
+  };
+  const account = await createAccount({ label: 'Idle', provider: 'codex' }, options);
+  const dayAhead = idToken({ exp: Math.floor(Date.now() / 1000) + 24 * 3600 });
+  await signIn(account.id, options, { accessToken: dayAhead });
+
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push(String(url));
+    if (String(url) !== CODEX_USAGE_URL) throw new Error('must not renew while Codex is running');
+    assert.equal(init.headers.Authorization, `Bearer ${dayAhead}`);
+    const payload = {
+      plan_type: 'pro',
+      rate_limit: { primary_window: { used_percent: 40, limit_window_seconds: 18_000, reset_at: Math.floor(Date.now() / 1000) + 3600 } }
+    };
+    return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(payload), json: async () => payload };
+  };
+
+  const usage = await getCodexUsage(account.id, { ...scoped, force: true, fetch: fetchImpl });
+  assert.equal(usage.staleReason, undefined);
+  assert.equal(usage.fromCache, false);
+  assert.equal(usage.windows[0].remainingPercent, 60);
+  assert.deepEqual(calls, [CODEX_USAGE_URL]);
+  assert.equal((await readCodexAuth(codexHome(account.id, options))).accessToken, dayAhead, 'the login was not renewed');
+
+  // Once the token has actually expired the block stands, and says why.
+  const expired = idToken({ exp: Math.floor(Date.now() / 1000) - 3600 });
+  await signIn(account.id, options, { accessToken: expired });
+  calls.length = 0;
+  const blocked = await getCodexUsage(account.id, { ...scoped, force: true, fetch: fetchImpl });
+  assert.match(blocked.staleReason || blocked.error, /Codex is still running/);
+  assert.deepEqual(calls, []);
+});

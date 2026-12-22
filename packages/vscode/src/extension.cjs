@@ -998,8 +998,11 @@ async function refreshAccountQuota(item) {
     const usage = await withProgress(`Refreshing ${agentName(item.provider)} quota`, ({ signal }) =>
       accountsProvider.reloadUsageOne(item.accountId, item.provider, { force: true, signal })
     );
-    if (usage?.error) {
-      vscode.window.showWarningMessage(`Turntrail: could not read that account's usage — ${usage.error}`);
+    // A failure that kept the previous reading carries its reason as
+    // staleReason, not error; it failed all the same.
+    const problem = usage?.error || (usage?.fromCache && usage?.staleReason);
+    if (problem) {
+      vscode.window.showWarningMessage(`Turntrail: could not read that account's usage — ${problem}`);
     }
     return;
   }
