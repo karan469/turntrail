@@ -7,6 +7,10 @@ updates:
       day: monday
       time: '04:00'
       timezone: Asia/Kolkata
+    # The extension's API types must match the oldest VS Code it supports
+    # (engines.vscode). Raise both together, by hand.
+    ignore:
+      - dependency-name: '@types/vscode'
     groups:
       npm-dependencies:
         patterns:
