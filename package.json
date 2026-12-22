@@ -27,9 +27,9 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@vscode/test-electron": "^3.1.0",
-    "@vscode/vsce": "^4.0.0",
-    "chrome-remote-interface": "^0.33.3"
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "chrome-remote-interface": "^0.34.0"
   },
   "overrides": {
     "@azure/msal-node": "^7.1.1",
