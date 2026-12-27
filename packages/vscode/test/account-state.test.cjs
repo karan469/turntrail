@@ -346,3 +346,30 @@ test('signed-in Codex rows carry their login timeline; a moved account is Moved,
   assert.equal(section.summary.signIn, 0);
   assert.equal(classifyAccountHealth({ movedAt: 'x', signedIn: true, remaining: 70 }).id, 'healthy');
 });
+
+test('an account with no saved login shows no limits from its last reading', async () => {
+  const account = { id: 'gone', provider: 'codex', label: 'Gone' };
+  const store = new AccountsStore(async () => ({
+    listAccounts: async ({ provider } = {}) => provider === 'codex' ? [account] : [],
+    activeCodexAccountId: async () => undefined,
+    activeClaudeAccountId: async () => undefined,
+    isSignedIn: async () => false,
+    isClaudeSignedIn: async () => false,
+    resumesAt: () => undefined
+  }));
+  store.usage.set('gone', {
+    accountId: 'gone', fetchedAt: new Date().toISOString(), limitReached: true, credits: { hasCredits: true, balance: 5 },
+    resetCredits: { availableCount: 2 }, additionalLimits: [{ id: 'x', label: 'X', windows: [] }],
+    windows: [{ label: '5h', remainingPercent: 100 }, { label: 'weekly', remainingPercent: 93 }]
+  });
+  const section = (await store.viewModel()).sections.find((item) => item.id === 'codex');
+  const [row] = section.rows;
+  assert.equal(row.health.id, 'needs-sign-in');
+  assert.deepEqual(row.windows, []);
+  assert.deepEqual(row.additionalLimits, []);
+  assert.equal(row.remaining, undefined);
+  assert.equal(row.limitReached, false);
+  assert.equal(row.credits, undefined);
+  assert.equal(row.resetCredits, undefined);
+  assert.deepEqual(section.summary.limits, []);
+});

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureDir, pathExists, writeFileAtomic } from '../fs-utils.js';
+import { assertLoginIdle, sameHome } from './idle-login.js';
 import { accountDir, getAccount, listAccounts, updateAccount } from './store.js';
 import { refreshCodexToken } from './codex-oauth.js';
 import { assertRefreshTokenUnspent, renewLogin, tokenFingerprint } from './renewals.js';
@@ -126,7 +127,13 @@ async function importCodexAuthUnlocked(accountId, sourceHome, options) {
     const target = codexHome(accountId, options);
     await ensureDir(target);
     await replaceCredential(codexAuthPath(target), snapshot.bytes, options);
-    return recordCodexAccountIdentity(accountId, options);
+    const imported = await recordCodexAccountIdentity(accountId, options);
+    // A login copied from the default home is still in use there. One from a
+    // sign-in's temporary home never was.
+    if (await sameHome(sourceHome, defaultCodexHome(options))) {
+      await updateAccount(accountId, { lastSeenActiveAt: new Date().toISOString() }, options);
+    }
+    return imported;
   }, options);
 }
 
@@ -183,6 +190,7 @@ export async function syncActiveCodexAccount(accountId, options = {}) {
     await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, live.auth, options);
     await replaceCredential(codexAuthPath(codexHome(accountId, options)), live.bytes, options, managed.bytes);
     await bindCredentialIdentity(accountId, CODEX_PROVIDER, live.auth, options);
+    await updateAccount(accountId, { lastSeenActiveAt: new Date().toISOString() }, options);
     return true;
   }, options);
 }
@@ -269,9 +277,13 @@ async function ensureCodexAccessTokenUnlocked(accountId, options) {
       const snapshot = await readCodexSnapshot(home);
       await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, snapshot.auth, options);
       if (snapshot.auth?.refreshToken !== current.refreshToken) throw credentialChangedError();
-      // A write-back guard does not serialize refresh grants. A native client
-      // can still spend this token before our rotated login reaches its file.
-      await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: false });
+      // A write-back guard does not serialize refresh grants: a client holding
+      // this login could spend the token before ours reaches its file.
+      await assertLoginIdle(CODEX_PROVIDER, accountId, {
+        defaultHome: defaultCodexHome(options),
+        managedHome: (id) => codexHome(id, options),
+        activeId: (accounts) => activeCodexAccountId(accounts, options)
+      }, options);
       if (!equalBytes(await credentialBytes(codexAuthPath(home)), snapshot.bytes)) throw credentialChangedError();
       await backupCredential(codexAuthPath(home), options, snapshot.bytes);
       const tokens = await refreshCodexToken(current.refreshToken, renewalOptions);
@@ -325,11 +337,13 @@ async function activateCodexAccountUnlocked(accountId, options) {
       await assertManagedCredentialIdentity(outgoing, CODEX_PROVIDER, saved.auth, options);
       if (!sameCodexIdentity(liveSnapshot.auth, saved.auth)) throw identityMismatchError();
       await replaceCredential(codexAuthPath(codexHome(outgoing, options)), liveSnapshot.bytes, options, saved.bytes);
+      await updateAccount(outgoing, { lastSeenActiveAt: new Date().toISOString() }, options);
     }
   }
 
-  // Verify the incoming login before installing it. Refresh grants require all
-  // native clients to stop: even an inactive login may be held by an old session.
+  // Verify the incoming login before installing it. Even an inactive login may
+  // be held by a session from before it was replaced, so a renewal still blocks
+  // on any client that could hold it.
   let incoming = await readCodexAuth(codexHome(accountId, options));
   await assertManagedCredentialIdentity(accountId, CODEX_PROVIDER, incoming, options);
   const incomingExpiry = codexAccessTokenExpiry(incoming?.accessToken);
@@ -338,8 +352,8 @@ async function activateCodexAccountUnlocked(accountId, options) {
   );
   let verifiedBytes;
   // A guarded client may retain this login in memory. Validate a fresh access
-  // token without spending the refresh token it could also own. Renewal still
-  // requires every provider client to stop; a write-back guard is not a lock.
+  // token without spending the refresh token it could also own. Renewal needs
+  // proof that no client holds it; a write-back guard is not a lock.
   if (!options.offline && canVerifyOauth && incomingExpiry - EXPIRY_SKEW_MS > Date.now() &&
       matchingAgentProcesses(CODEX_PROVIDER, await listAgentProcesses(options)).length > 0) {
     const snapshot = await readCodexSnapshot(codexHome(accountId, options));
@@ -621,6 +635,11 @@ async function restoreCodexBackupUnlocked(options) {
   codexCredentialAuth(raw);
   await assertAgentStopped(CODEX_PROVIDER, { ...options, allowGuarded: true });
   await replaceCredential(codexAuthPath(target), bytes, options, saved.bytes);
+  // An undo is a switch too: idle accounts are judged by when the live login
+  // last changed (see idle-login.js). Without this record they stay blocked, so
+  // failing to work out whose login it is does not fail the undo.
+  const restoredId = await activeCodexAccountId(await listAccounts({ ...options, provider: CODEX_PROVIDER }), options).catch(() => undefined);
+  if (restoredId) await updateAccount(restoredId, { lastUsedAt: new Date().toISOString() }, options);
   return { restored: codexAuthPath(target) };
 }
 

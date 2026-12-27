@@ -136,7 +136,7 @@ export async function renewLogin(accountId, steps, options = {}) {
         Object.assign(entry, failure(error), { finishedAt: new Date().toISOString() });
         throw error;
       } finally {
-        await writeRenewals(accountId, [...settle(renewals, now), entry], options).catch(() => {});
+        await writeRenewals(accountId, settle([...renewals, entry], now), options).catch(() => {});
       }
     },
     { lockTimeoutMs: options.renewalLockTimeoutMs ?? LOCK_TIMEOUT_MS, lockStaleMs: LOCK_STALE_MS }
@@ -156,9 +156,12 @@ function failure(error) {
 }
 
 // A renewal still marked as started long after its lock went stale belongs to
-// a process that exited before the answer arrived.
+// a process that exited before the answer arrived. One held back because a
+// client was running sent nothing, and is retried for as long as the client
+// stays open: kept, those would push out the renewals that did happen, and with
+// them the record of which refresh tokens are spent.
 function settle(renewals, now) {
-  return renewals.map((item) =>
+  return renewals.filter((item) => item.reason !== 'PROVIDER_RUNNING').map((item) =>
     item.outcome === 'started' && now - Date.parse(item.at) > LOCK_STALE_MS
       ? { ...item, outcome: 'interrupted', reason: 'process-exited' }
       : item

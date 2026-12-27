@@ -3,7 +3,8 @@
 This page explains when Turntrail renews a saved Codex or Claude Code login, what a limits refresh
 does and does not do, what a card's **Repair login** button does, how background maintenance behaves,
 what a Codex card's login line and **Move** button do, and what changed in 0.18.23. It reflects
-Turntrail 0.18.25, plus the login line and **Move**, added after 0.18.35.
+Turntrail 0.18.25, plus the login line and **Move**, added after 0.18.35, and the rule for renewing
+beside a running client, changed in 0.18.39.
 
 ## Terms
 
@@ -32,11 +33,41 @@ This behaviour is the same before and after 0.18.23.
 | Active account | Never renews; Codex owns it | Never renews; reads the token Claude Code keeps fresh |
 | Limits request rejected (`401`) | Card shows **Repair required**. No renewal is tried | Card shows **Repair required**. No renewal is tried |
 
+A renewal that is due also has to pass the check in the next section. When it does not, a Codex access
+token that has not expired yet is still used to read limits. Once the token has expired, the card
+keeps its last reading and names the client in the way.
+
 A card's refresh button therefore does not usually fix an account that needs repair. Its access token is
 usually not yet expired, so the refresh decides "not due", sends the same token, and is turned away
 again. The exception is a Codex access token within 3 days of expiry: then the refresh does renew,
 which can fix it. The refresh button only reads limits; renewing a login that needs repair is the job
 of the card's **Repair login** button.
+
+## Renewing beside a running client
+
+A refresh token can be spent once. If a running Codex or Claude Code still held an account's login
+when Turntrail renewed it, the two could spend the same token and end that login. So Turntrail renews
+an inactive account only when it can show that no running client of that provider ever had its login.
+Each running client must be one of these:
+
+- a client using another Turntrail account's own home (`CODEX_HOME` or `CLAUDE_CONFIG_DIR`); or
+- a client using the default `~/.codex` or `~/.claude`, while that home is signed in as a different
+  Turntrail account that Turntrail switched to before the client started, and the inactive account has
+  not been there since. If Turntrail has never switched to the account there, and never saw the
+  inactive account's login there, the client's start time does not matter.
+
+Any other client blocks the renewal: one open since before the switch, one whose home or start time
+cannot be read, or any client while the default home holds a login Turntrail does not manage or did
+not put there last. Restarting it, or reloading the editor window that hosts it, is enough once
+another account is active.
+
+**Linux and Windows only for now.** Turntrail reads a client's home and start time from `/proc` on
+Linux, and from the running process itself on Windows (added in 0.18.40). If security software or
+policy stops that read, the client blocks the renewal. Reading them on macOS is not built yet, so
+there every client of the provider must still be stopped before an inactive account is renewed.
+
+An active account is never renewed while any client of its provider runs. A try that is held back
+sends nothing, so it is not written to the renewal log.
 
 ## Repair login
 
@@ -46,7 +77,7 @@ that one account only:
 
 1. Read limits again.
 2. If they are still rejected, force one renewal:
-   - Inactive account: renewed right away.
+   - Inactive account: renewed, unless a running client may hold its login (see above).
    - Active account while its client (Codex or Claude Code) is running: not renewed. Turntrail
      says the client is using the login and renews it itself; close the client to have Turntrail
      try.
@@ -79,7 +110,7 @@ rules in the table above, plus:
 
 - **Limits request rejected (`401`)**: this is the only place Turntrail forces a renewal on a token
   that is not yet due.
-  - Inactive account: renewed right away.
+  - Inactive account: renewed, unless a running client may hold its login (see above).
   - Active account: waits ("deferred") if Codex or Claude is running; otherwise renewed and
     reinstalled.
 - **Active Claude login while Claude is stopped**: renewed when within 4 hours of expiry, written to
@@ -99,7 +130,7 @@ when its access token expires (the token's own `exp`), and who renews it next:
 - **Codex renews it**: the account Codex is using. The dates come from Codex's own `auth.json`, which
   Codex renews in place.
 - **Turntrail renews after** a date: any other account. That is 3 days before its access token
-  expires, and only while no Codex client is running, so it can be later.
+  expires, and only when no running Codex client may hold its login, so it can be later.
 - **renewal due**: that date has passed and the next limits read or maintenance run will renew it.
 
 The refresh token is opaque and OpenAI publishes no lifetime for it, so the card never claims one.
@@ -170,7 +201,7 @@ the same moment and both spend the same token, which is how a login gets killed.
 ### The renewal log
 
 Each account has `~/.turntrail/accounts/<id>/renewals.json` (`~/.context-bridge/...` on older
-installs), keeping the last 50 attempts. Each entry records:
+installs), keeping the last 50 attempts. A renewal held back by a running client is not an attempt. Each entry records:
 
 - when it started and finished;
 - the provider and what asked for it (`maintenance`, `panel`, or `turntrail` for other callers);
@@ -186,6 +217,8 @@ the answer arrived. That case is worth knowing about if the next renewal is refu
 
 - `packages/core/src/accounts/renewals.js`: the per-account lock, re-read, refused-token check,
   renewal log, and the renewal's own timeout.
+- `packages/core/src/accounts/idle-login.js`: whether a running client may hold an inactive account's
+  login, using each client's home and start time from `inspectClient` in `processes.js`.
 - `packages/core/src/accounts/quota.js`: limits reads, and the decision between **needs repair**,
   **sign in again** and **waiting for Claude Code**.
 - `packages/core/src/accounts/maintenance.js`: maintenance runs, each account kept separate.

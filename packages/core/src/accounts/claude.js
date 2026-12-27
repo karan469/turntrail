@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureDir, pathExists, readJson } from '../fs-utils.js';
+import { assertLoginIdle, sameHome } from './idle-login.js';
 import { accountDir, listAccounts, updateAccount } from './store.js';
 import { fetchClaudeProfile, refreshClaudeToken } from './claude-oauth.js';
 import { isProviderContractError, validateClaudeCredentialPayload } from './provider-contracts.js';
@@ -279,7 +280,13 @@ async function importClaudeAuthUnlocked(accountId, sourceHome, options) {
     await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, sourceAuth, options);
     const target = await ensureClaudeHome(accountId, options);
     await replaceClaudeLogin(await claudeSnapshot(target, options), snapshot.bytes, sourceAuth.profile, options);
-    return recordClaudeAccountIdentity(accountId, options);
+    const imported = await recordClaudeAccountIdentity(accountId, options);
+    // A login copied from the default home is still in use there. One from a
+    // sign-in's temporary home never was.
+    if (await sameHome(sourceHome, defaultClaudeHome(options))) {
+      await updateAccount(accountId, { lastSeenActiveAt: new Date().toISOString() }, options);
+    }
+    return imported;
   }, options);
 }
 
@@ -334,6 +341,7 @@ async function activateClaudeAccountUnlocked(accountId, options) {
     assertSameCredentialIdentity(CLAUDE_PROVIDER, saved.auth, liveSnapshot.auth);
     await replaceCredential(saved.file, liveSnapshot.bytes, options, saved.bytes);
     if (liveSnapshot.auth?.profile) await writeClaudeProfile(saved.configFile, liveSnapshot.auth.profile, options);
+    await updateAccount(outgoing, { lastSeenActiveAt: new Date().toISOString() }, options);
   }
 
   // Renew before touching the live home. If the incoming credential cannot be
@@ -430,6 +438,11 @@ async function restoreClaudeBackupUnlocked(options) {
   // Restore only the identity, never an old copy of unrelated project settings.
   await replaceClaudeLogin(snapshot, bytes, configBytes === null ? undefined : parseClaudeConfig(configBytes).oauthAccount, options);
 
+  // An undo is a switch too: idle accounts are judged by when the live login
+  // last changed (see idle-login.js). Without this record they stay blocked, so
+  // failing to work out whose login it is does not fail the undo.
+  const restoredId = await activeClaudeAccountId(await listAccounts({ ...options, provider: CLAUDE_PROVIDER }), options).catch(() => undefined);
+  if (restoredId) await updateAccount(restoredId, { lastUsedAt: new Date().toISOString() }, options);
   return { restored: String(snapshot.file) };
 }
 
@@ -914,6 +927,7 @@ export async function syncActiveClaudeAccount(accountId, options = {}) {
     await assertClaudeSnapshot(managed);
     await replaceCredential(managed.file, live.bytes, options, managed.bytes);
     await bindCredentialIdentity(accountId, CLAUDE_PROVIDER, live.auth, options);
+    await updateAccount(accountId, { lastSeenActiveAt: new Date().toISOString() }, options);
     return true;
   }, options);
 }
@@ -971,7 +985,11 @@ async function ensureClaudeAccessTokenUnlocked(accountId, options) {
       const snapshot = await claudeSnapshot(claudeHome(accountId, options), options);
       await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, snapshot.auth, options);
       if (snapshot.auth?.refreshToken !== current.refreshToken) throw credentialChangedError();
-      await assertAgentStopped(CLAUDE_PROVIDER, { ...options, allowGuarded: false });
+      await assertLoginIdle(CLAUDE_PROVIDER, accountId, {
+        defaultHome: defaultClaudeHome(options),
+        managedHome: (id) => claudeHome(id, options),
+        activeId: (accounts) => activeClaudeAccountId(accounts, options)
+      }, options);
       await assertClaudeSnapshot(snapshot);
       await backupCredential(snapshot.file, options, snapshot.bytes);
       const tokens = await refreshClaudeToken(current.refreshToken, renewalOptions);

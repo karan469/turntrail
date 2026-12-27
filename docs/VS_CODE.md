@@ -360,8 +360,8 @@ checked once per file and remembered by size and date. On Linux the running exec
 until their window is reloaded or the Codex app restarts; Claude Code should pick up the new login
 by itself.
 
-If a running client has no guard Turntrail can verify, or the switch needs a renewal that requires
-every client stopped, Turntrail lists the blockers and offers two choices.
+If a running client has no guard Turntrail can verify, or the switch needs a renewal and a running
+client may hold the incoming login, Turntrail lists the blockers and offers two choices.
 **Stop Codex & ChatGPT and switch** ends every detected Codex CLI and IDE service and the Codex
 desktop app, including its `ChatGPT.exe` host so it cannot respawn them, then switches; active
 tasks in them are interrupted. Editors and unrelated ChatGPT installations stay open.
@@ -380,9 +380,10 @@ Codex activation verifies an OAuth account with OpenAI before installing it, bec
 revoked or renewed elsewhere while its access-token JWT has not reached its local expiry. While
 guarded Codex clients are running, a still-valid access token is checked against the usage endpoint
 without spending the refresh token. When no client is running, Turntrail renews the incoming login
-instead. An expired or rejected access token needs that renewal, so every client must stop first:
-a write-back guard is not a lock. A passing access-token check does not guarantee that OpenAI will
-accept the next renewal. A usage-endpoint `401` is shown as needing repair, with a **Repair
+instead. An expired or rejected access token needs that renewal, so no running client may hold the
+incoming login: a write-back guard is not a lock. On Linux and Windows, clients started since the
+last switch away from that account do not count; on macOS every client must stop first. A passing
+access-token check does not guarantee that OpenAI will accept the next renewal. A usage-endpoint `401` is shown as needing repair, with a **Repair
 login** button. It runs the one renewal maintenance would, for that account only, through the same
 per-account lock and renewal log. The renewal either brings the login back or turns the card into
 **Sign in again** with the reason. If Codex or Claude is running and using that login, Repair login leaves

@@ -473,7 +473,9 @@ Invariants for both:
 - Claude config is validated before paired credential/profile writes; a failed profile write attempts
   credential rollback only if no native client has replaced that credential in the meantime
 - native clients do not participate in Turntrail's lock. Before spending a refresh token, Turntrail
-  requires provider clients to be stopped, even if their builds have a write-back guard
+  requires that no running provider client can hold it, even if its build has a write-back guard:
+  `idle-login.js` proves that per client from its home and start time (Linux only), and otherwise
+  the clients must be stopped
 
 `credential-backups/<source-path-sha256>/source.json` identifies the local source path;
 `<content-sha256>.json` holds each generation. These private files are written `0600` (best-effort),

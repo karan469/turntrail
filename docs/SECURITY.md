@@ -27,20 +27,48 @@ the contract inventory, failure behavior, and maintenance procedure.
 
 ## Account switch isolation
 
-Turntrail never replaces a live provider credential while that provider has a running process. IDE
-background services count because they retain authentication state and can refresh persisted tokens.
+Turntrail never replaces a live provider credential while a running client could write the previous
+one back. IDE background services count because they retain authentication state and can refresh
+persisted tokens.
+
+Current Codex and Claude Code builds re-read the shared login before refreshing it and back off when
+another process has changed it, so they may keep running through a switch or its undo. Turntrail
+establishes this for each running client by finding the vendor's guard string in that client's own
+executable or script. The answer is cached per file, by size and modification time, in
+`~/.turntrail/auth-guards.json`, which holds no credentials. The guard strings are observed in the
+vendors' builds, not a published contract, so anything unproven blocks the switch: an older build,
+an unrecognized client, or an executable that cannot be located or read. A guarded client that stays
+open may keep using the previous account until it is restarted.
+
+The guard protects the login file, not the refresh token itself: a running client could still spend
+the same single-use token. Renewing a saved login, including when a switch has to renew the incoming
+account first, therefore requires that no running client of that provider can hold it, guarded or
+not. Turntrail reads each client's home and start time, from `/proc` on Linux and from the process's
+own parameters on Windows, and accepts only a
+client in another managed account's home, or one in the default home that started after Turntrail
+switched to the account now there, with this login not seen there since (or where Turntrail never
+switched and never saw it). Anything else, or anything it cannot read, blocks. Turntrail does not
+read those facts on macOS yet, so there every client of the provider must stop. The Windows read uses
+a PowerShell helper that opens only that provider's processes, with query and read access. It
+returns only `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `USERPROFILE`, never the rest of the environment. Renewing
+an active account's login or deleting its live credential always requires that.
+
 The Windows Codex app is hosted by `ChatGPT.exe`; Turntrail classifies that executable as Codex only
 when its resolved path is inside an `OpenAI.Codex` application package. A separately installed
 ChatGPT client is neither blocked nor terminated based on its process name alone.
-When the extension queues a switch, a detached local helper waits for three consecutive process-free
-polls and then calls the same fail-closed switch routine used by the CLI. The routine checks the
-process list again before its final atomic credential copy.
+When the extension queues a switch, a detached local helper waits for three consecutive polls
+without a blocking process and then calls the same fail-closed switch routine used by the CLI. For
+Codex, and for any switch that needs a renewal, every process of that provider blocks; otherwise
+only unguarded Claude processes do. The routine checks the process list again before its final
+atomic credential copy.
 
-The extension can terminate matching provider processes only after a modal confirmation that active
-runs may be interrupted. It re-enumerates immediately before termination rather than trusting PIDs
-captured by the earlier prompt, targets only processes that still match the selected provider, and
-reports any process that remains or restarts. Credential activation still performs its own process
-checks afterward, so termination does not weaken the fail-closed switch boundary.
+The extension can terminate provider processes only after a modal confirmation that active runs may
+be interrupted. For Codex, and for any switch that needs a renewal, that covers every detected
+process of the provider; otherwise it covers only unguarded Claude processes. It re-enumerates
+immediately before termination rather than trusting PIDs captured by the earlier prompt, targets
+only processes that still match the selected provider, and reports any process that remains or
+restarts. Credential activation still performs its own process checks afterward, so termination does
+not weaken the fail-closed switch boundary.
 
 Queued request files live in the extension's global storage, are written `0600` where supported, and
 contain an account id, a bounded blocker description, a deadline, and editor relaunch metadata. They
@@ -79,11 +107,12 @@ cannot prevent provider-side revocation, and runs from the extension only while 
 API-key accounts have no rotating OAuth credential and are skipped. The CLI maintenance command is
 available for users who deliberately configure an operating-system scheduler.
 
-A Codex OAuth account is verified with a refresh-token rotation before activation, including when
-its access-token JWT still appears locally valid. Verification runs only after the process guard
-confirms Codex is stopped; rejection or network failure leaves the live default credential
-unchanged. This avoids reporting a successful switch based only on copying an `auth.json` whose
-session has already been revoked server-side.
+A Codex OAuth account is verified before activation, including when its access-token JWT still
+appears locally valid. With Codex stopped, Turntrail rotates the refresh token. While guarded Codex
+clients are running, it instead checks an unexpired access token with a usage request, which spends
+no refresh token; an expired or rejected one needs a renewal, under the rule above. Rejection or
+network failure leaves the live default credential unchanged. This avoids reporting a successful
+switch based only on copying an `auth.json` whose session has already been revoked server-side.
 
 ## Untrusted metadata
 

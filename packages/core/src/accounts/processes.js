@@ -14,6 +14,8 @@ const WINDOWS_POWERSHELL = path.join(
   'v1.0',
   'powershell.exe'
 );
+// The unit /proc reports times in, fixed at 100 a second for user space.
+const LINUX_CLOCK_TICKS = 100;
 
 export async function listAgentProcesses(options = {}) {
   try {
@@ -65,18 +67,146 @@ export async function assertAgentStopped(provider, options = {}) {
   if (matches.length === 0) return;
 
   const label = provider === 'claude' ? 'Claude' : 'Codex';
-  const details = matches
-    .slice(0, 3)
-    .map((item) => `${item.name || 'process'}${item.pid ? ` (PID ${item.pid})` : ''}`)
-    .join(', ');
-  const extra = matches.length > 3 ? ` and ${matches.length - 3} more` : '';
   const advice = options.allowGuarded
     ? `These run a ${label} too old to notice a login change. Close or update them, then retry. `
     : `Close its CLI sessions and desktop app, and close or reload IDE windows hosting the ${label} extension, then retry. `;
-  const error = new Error(`${label} is still running: ${details}${extra}. ${advice}Turntrail did not change the live credential.`);
+  const error = new Error(`${label} is still running: ${describeProcesses(matches)}. ${advice}Turntrail did not change the live credential.`);
   error.code = 'PROVIDER_RUNNING';
   error.requiresAllStopped = options.allowGuarded !== true;
   throw error;
+}
+
+export function describeProcesses(processes) {
+  const named = processes
+    .slice(0, 3)
+    .map((item) => `${item.name || 'process'}${item.pid ? ` (PID ${item.pid})` : ''}`)
+    .join(', ');
+  return processes.length > 3 ? `${named} and ${processes.length - 3} more` : named;
+}
+
+const CLIENT_HOMES = {
+  codex: { variable: 'CODEX_HOME', directory: '.codex' },
+  claude: { variable: 'CLAUDE_CONFIG_DIR', directory: '.claude' }
+};
+
+// Which home each running client was started with, and when, by PID. Linux shows
+// both for the user's own processes through /proc, and Windows through the
+// process's own parameters. Reading them on macOS is not built yet, so there,
+// as for anything unreadable, a client is left out and the caller must assume
+// the worst. A process list supplied by the caller describes no real process,
+// so it is only looked up in a source supplied with it.
+export async function inspectClients(provider, items, options = {}) {
+  const supplied = Array.isArray(options.agentProcesses) || typeof options.listAgentProcesses === 'function';
+  const platform = options.platform || process.platform;
+  const pids = items.map((item) => item.pid).filter((pid) => Number.isSafeInteger(pid) && pid > 0);
+  let found = [];
+  if (pids.length > 0 && platform === 'linux' && (!supplied || options.procRoot)) {
+    found = await Promise.all(pids.map((pid) => linuxClient(pid, options)));
+  } else if (pids.length > 0 && platform === 'win32' && (!supplied || options.windowsClients)) {
+    found = await (options.windowsClients || windowsClients)(pids, options).catch(() => []);
+  }
+
+  const { variable, directory } = CLIENT_HOMES[provider];
+  const clients = new Map();
+  for (const client of found) {
+    if (!client) continue;
+    const home = client.env[variable] || (client.userHome ? path.join(client.userHome, directory) : undefined);
+    if (!home || !path.isAbsolute(home) || !Number.isFinite(client.startedAt)) continue;
+    clients.set(client.pid, { home, startedAt: client.startedAt });
+  }
+  return clients;
+}
+
+async function linuxClient(pid, options) {
+  const root = options.procRoot || '/proc';
+  try {
+    const [environ, stat, uptime] = await Promise.all([
+      fs.readFile(path.join(root, String(pid), 'environ'), 'utf8'),
+      fs.readFile(path.join(root, String(pid), 'stat'), 'utf8'),
+      fs.readFile(path.join(root, 'uptime'), 'utf8')
+    ]);
+    const now = (options.now || Date.now)();
+    const env = Object.fromEntries(environ.split('\0').filter(Boolean).map((entry) => {
+      const split = entry.indexOf('=');
+      return [entry.slice(0, split), entry.slice(split + 1)];
+    }));
+    // Field 22, in clock ticks since boot; the name in field 2 may hold spaces.
+    const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    return { pid, env, userHome: env.HOME, startedAt: now - (Number.parseFloat(uptime) - ticks / LINUX_CLOCK_TICKS) * 1000 };
+  } catch {
+    return undefined;
+  }
+}
+
+// Windows has no command that shows another process's environment, so this
+// reads it where the process keeps it: its PEB, whose offsets here are those of
+// 64-bit Windows. Access is query and read only. An environment can hold
+// secrets, so only the three folder variables leave the helper. Values come
+// back base64-encoded because PowerShell's output code page can garble a path.
+async function windowsClients(pids, options = {}) {
+  const script = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class TurntrailClient {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr handle, out long created, out long exited, out long kernel, out long user);
+  [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr handle, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr handle, int kind, IntPtr[] info, int size, out int length);
+  static readonly string[] Names = { "CODEX_HOME", "CLAUDE_CONFIG_DIR", "USERPROFILE" };
+  static byte[] Read(IntPtr handle, long address, int size) {
+    var buffer = new byte[size]; IntPtr read;
+    if (!ReadProcessMemory(handle, new IntPtr(address), buffer, new IntPtr(size), out read) || read.ToInt64() != size) throw new Exception("unreadable");
+    return buffer;
+  }
+  static long Pointer(IntPtr handle, long address) { return BitConverter.ToInt64(Read(handle, address, 8), 0); }
+  public static string Describe(int pid) {
+    if (IntPtr.Size != 8) return null;
+    IntPtr handle = OpenProcess(0x1010, false, pid); // query limited information, read memory
+    if (handle == IntPtr.Zero) return null;
+    try {
+      long created, exited, kernel, user; int length;
+      if (!GetProcessTimes(handle, out created, out exited, out kernel, out user)) return null;
+      var info = new IntPtr[6];
+      if (NtQueryInformationProcess(handle, 0, info, 48, out length) != 0) return null;
+      long parameters = Pointer(handle, info[1].ToInt64() + 0x20);
+      long size = Pointer(handle, parameters + 0x3F0);
+      if (size <= 0 || size > 4 * 1024 * 1024) return null;
+      var block = Encoding.Unicode.GetString(Read(handle, Pointer(handle, parameters + 0x80), (int)size));
+      var values = new string[Names.Length];
+      foreach (var entry in block.Split((char)0)) {
+        if (entry.Length == 0) break;
+        int split = entry.IndexOf('=', 1);
+        if (split < 0) continue;
+        for (int i = 0; i < Names.Length; i++)
+          if (String.Equals(entry.Substring(0, split), Names[i], StringComparison.OrdinalIgnoreCase)) values[i] = entry.Substring(split + 1);
+      }
+      var row = pid + "|" + DateTime.FromFileTimeUtc(created).Subtract(new DateTime(1970, 1, 1)).TotalMilliseconds.ToString("F0");
+      foreach (var value in values) row += "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value ?? ""));
+      return row;
+    } catch (Exception) { return null; } finally { CloseHandle(handle); }
+  }
+}
+'@
+foreach ($id in ${pids.join(',')}) { [TurntrailClient]::Describe($id) }
+`;
+  // Encoded, so Windows command-line quoting cannot alter the script.
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const run = options.execFile || execFileAsync;
+  const { stdout } = await run(
+    WINDOWS_POWERSHELL,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    { timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true }
+  );
+  return String(stdout || '').split(/\r?\n/).filter((row) => /^\d+\|\d+\|/.test(row)).map((row) => {
+    const [pid, startedAt, ...values] = row.trim().split('|');
+    const [codex, claude, userHome] = values.map((value) => Buffer.from(value, 'base64').toString('utf8'));
+    return { pid: Number(pid), startedAt: Number(startedAt), userHome, env: { CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude } };
+  });
 }
 
 // Current builds of both agents re-read the shared login before refreshing it

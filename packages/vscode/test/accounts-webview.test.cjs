@@ -347,3 +347,58 @@ test('a card whose refresh failed says why its numbers are old, and a limit is n
   assert.match(limited, /Limit reached<\/b> &middot; resets in 2h/);
   assert.equal(limited.match(/Limit reached/g).length, 1);
 });
+
+const foldRow = (extra) => ({ id: 'one', label: 'One', provider: 'claude', plan: 'Max', email: 'one@example.com', signedIn: true,
+  loaded: true, remaining: 70, windows: [{ label: '5h', remaining: 70 }], health: { id: 'healthy', label: 'Healthy', tone: 'ok' }, ...extra });
+
+test('a folded card is one line with its quota or its problem, and no actions', async () => {
+  const p = await page();
+  const draw = (extra) => vm.runInContext('renderRow(' + JSON.stringify(foldRow(extra)) + ')', p.context);
+  assert.match(draw({}), /data-fold="one" aria-expanded="true"[^>]*aria-label="Collapse One"/);
+
+  const folded = draw({ collapsed: true });
+  assert.match(folded, /class="item collapsed".*<b>One<\/b>.*Max.*70%.*data-fold="one" aria-expanded="false"/);
+  assert.match(folded, /data-drag="one"/);
+  assert.doesNotMatch(folded, /data-act=|data-ask=|class="meters"|class="health/);
+
+  const signIn = draw({ collapsed: true, signedIn: false, remaining: undefined, windows: [],
+    health: { id: 'needs-sign-in', label: 'Sign in required', tone: 'crit' } });
+  assert.match(signIn, /class="health crit">Sign in required</);
+  assert.doesNotMatch(signIn, /class="pct/);
+  assert.match(draw({ collapsed: true, health: { id: 'usage-stale', label: 'Usage stale', tone: 'warn' } }), /Usage stale<.*70%/);
+});
+
+test('folding redraws at once and is remembered; a folded card opens from anywhere but its grip', async () => {
+  const p = await page();
+  p.state({ sections: [{ id: 'claude', title: 'Claude Code', noun: 'account', rows: [foldRow()], summary: { count: 1, ready: 1, limits: [] } }] });
+  const target = (matches) => ({ closest: (selector) => matches[selector] || null });
+  const last = () => JSON.parse(JSON.stringify(p.sent.at(-1)));
+  p.event('click', { target: target({ '[data-fold]': { dataset: { fold: 'one' }, getAttribute: () => 'true' } }) });
+  assert.match(p.root.innerHTML, /class="item collapsed"/);
+  assert.deepEqual(last(), { type: 'collapse', id: 'one', collapsed: true });
+
+  const card = { dataset: { account: 'one' } };
+  const sent = p.sent.length;
+  p.event('click', { target: target({ '.item.collapsed': card, '[data-drag]': {} }) });
+  assert.equal(p.sent.length, sent);
+  p.event('click', { target: target({ '.item.collapsed': card }) });
+  assert.doesNotMatch(p.root.innerHTML, /class="item collapsed"/);
+  assert.deepEqual(last(), { type: 'collapse', id: 'one', collapsed: false });
+});
+
+test('remembered folds are applied to the state the page is sent, without touching the store', async () => {
+  const saved = new Set(['one']);
+  const model = { sections: [{ id: 'claude', rows: [foldRow(), foldRow({ id: 'two' })] }] };
+  const { view, posted, message } = fakeView();
+  const webview = new AccountsWebview(fakeStore(model), {
+    collapsed: { get: () => [...saved], set: async (id, on) => { if (on) saved.add(id); else saved.delete(id); } }
+  });
+  await webview.resolveWebviewView(view);
+  const folds = () => posted.at(-1).model.sections[0].rows.map((row) => row.collapsed === true);
+  assert.deepEqual(folds(), [true, false]);
+  assert.equal(model.sections[0].rows[0].collapsed, undefined);
+  await message({ type: 'collapse', id: 'one', collapsed: false });
+  await message({ type: 'collapse', id: 'two', collapsed: true });
+  await webview.refresh();
+  assert.deepEqual(folds(), [false, true]);
+});

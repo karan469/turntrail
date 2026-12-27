@@ -271,7 +271,12 @@ class AccountsStore {
     const hasAuthenticationIssue = requiresSignIn || requiresRevalidation || identityMismatch;
     const usageAccessFailure = usage?.usageAccessFailure;
     const hasUsageAccessIssue = Boolean(usageAccessFailure);
-    const windows = hasAuthenticationIssue || hasUsageAccessIssue ? [] : (usage?.windows || []);
+    // Limits describe a login. With no saved login (signed out, moved, or its
+    // credential deleted) the last reading describes nothing this card can use,
+    // so it is not shown, counted in the summary or used for a suggestion.
+    const loggedIn = signedIn.get(account.id) === true;
+    const showsLimits = loggedIn && !hasAuthenticationIssue && !hasUsageAccessIssue;
+    const windows = showsLimits ? (usage?.windows || []) : [];
     const needsActivation = loginNeedsUpdate(
       account,
       this.activeIds[provider.id],
@@ -286,9 +291,9 @@ class AccountsStore {
       email: identityMismatch ? account.email : usage?.email || account.email,
       active: !identityMismatch && account.id === this.activeIds[provider.id],
       needsActivation,
-      signedIn: signedIn.get(account.id) === true && !hasAuthenticationIssue,
-      login: signedIn.get(account.id) === true && !hasAuthenticationIssue ? timelines.get(account.id) : undefined,
-      movedAt: signedIn.get(account.id) === true ? undefined : account.movedAt,
+      signedIn: loggedIn && !hasAuthenticationIssue,
+      login: loggedIn && !hasAuthenticationIssue ? timelines.get(account.id) : undefined,
+      movedAt: loggedIn ? undefined : account.movedAt,
       requiresSignIn,
       requiresRevalidation,
       identityMismatch,
@@ -296,10 +301,10 @@ class AccountsStore {
       authenticationFailureLabel: authenticationFailureLabel(usage?.authenticationFailure, usage?.authenticationReason),
       usageAccessFailure,
       error: usage?.error === 'not-signed-in' ? undefined : usage?.error,
-      limitReached: !hasAuthenticationIssue && !hasUsageAccessIssue && Boolean(usage?.limitReached),
-      credits: hasAuthenticationIssue || hasUsageAccessIssue ? undefined : usage?.credits,
-      resetCredits: provider.id === 'codex' && !hasAuthenticationIssue && !hasUsageAccessIssue ? usage?.resetCredits : undefined,
-      remaining: hasAuthenticationIssue || hasUsageAccessIssue ? undefined : remainingOf(usage),
+      limitReached: showsLimits && Boolean(usage?.limitReached),
+      credits: showsLimits ? usage?.credits : undefined,
+      resetCredits: provider.id === 'codex' && showsLimits ? usage?.resetCredits : undefined,
+      remaining: showsLimits ? remainingOf(usage) : undefined,
       resetsAt: nextReset(windows),
       // When a blocked account starts working again, which is not the same as
       // its next reset - see resumesAt() in core.
@@ -314,7 +319,7 @@ class AccountsStore {
         resetsAt: window.resetsAt,
         detail: typeof window.detail === 'string' ? window.detail : undefined
       })),
-      additionalLimits: (hasAuthenticationIssue || hasUsageAccessIssue ? [] : (usage?.additionalLimits || [])).map((limit) => ({
+      additionalLimits: (showsLimits ? (usage?.additionalLimits || []) : []).map((limit) => ({
         id: limit.id,
         label: limit.label,
         description: limit.description,
@@ -469,6 +474,10 @@ class AccountsWebview {
           view.webview.postMessage({ type: 'orderError', message: 'Could not save account order. Try again.' });
         });
       }
+      if (message?.type === 'collapse') {
+        // The page has already folded the card; this only remembers it.
+        return Promise.resolve(this.options.collapsed?.set(message.id, message.collapsed === true)).catch(() => {});
+      }
       const commands = {
         switch: 'turntrail.switchAccount',
         signin: 'turntrail.signInAccount',
@@ -535,7 +544,15 @@ class AccountsWebview {
     } catch {
       maintenance = undefined;
     }
-    this.view.webview.postMessage({ type: 'state', model: maintenance ? { ...model, maintenance } : model });
+    const collapsed = new Set(this.options.collapsed?.get() || []);
+    const shown = collapsed.size === 0 ? model : {
+      ...model,
+      sections: model.sections.map((section) => ({
+        ...section,
+        rows: section.rows.map((row) => collapsed.has(row.id) ? { ...row, collapsed: true } : row)
+      }))
+    };
+    this.view.webview.postMessage({ type: 'state', model: maintenance ? { ...shown, maintenance } : shown });
   }
 }
 
@@ -669,8 +686,9 @@ function html(webview) {
     background: var(--tint);
   }
   .ident { min-width: 0; flex: 1; }
-  .name { display: flex; align-items: center; gap: 6px; }
-  .name b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* In a narrow panel the badges wrap under the name instead of squeezing it out. */
+  .name { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 6px; }
+  .name b { max-width: 100%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pencil {
     flex: none; padding: 1px 4px; line-height: 1; border-radius: 3px;
     border: none; background: transparent; color: var(--dim);
@@ -684,6 +702,23 @@ function html(webview) {
     cursor: pointer; opacity: 1;
   }
   .card-refresh:hover { color: var(--vscode-foreground); background: var(--vscode-toolbar-hoverBackground, transparent); }
+  /* A folded card is one line. */
+  .fold {
+    flex: none; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px;
+    display: grid; place-items: center;
+    background: transparent; color: var(--dim);
+  }
+  .fold:hover { color: var(--vscode-foreground); background: var(--vscode-toolbar-hoverBackground, transparent); }
+  .fold::before {
+    content: ''; width: 6px; height: 6px; margin-top: -3px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+  }
+  .fold[aria-expanded="false"]::before { margin: 0 0 0 -3px; transform: rotate(-45deg); }
+  .item.collapsed { padding-top: 5px; padding-bottom: 5px; cursor: pointer; }
+  .item.collapsed .avatar { width: 20px; height: 20px; font-size: 0.72em; }
+  .item.collapsed .drag-handle { height: 20px; }
+  .item.collapsed .name { flex-wrap: nowrap; }
+  .item.collapsed .health { flex: none; font-size: 0.82em; }
   .rename { display: flex; gap: 6px; align-items: center; }
   .rename input {
     flex: 1; min-width: 0; font-family: inherit; font-size: 0.95em; padding: 3px 7px; border-radius: 4px;
@@ -926,7 +961,7 @@ function loginLine(row) {
   else if (Date.parse(login.renewsAfter || '') > now) parts.push('Turntrail renews after ' + when(login.renewsAfter));
   else if (isFinite(expiresAt)) parts.push('renewal due');
   const title = 'The access token sets these dates. The refresh token has no published lifetime, and every renewal replaces it, ' +
-    'on this machine or any other holding the same login. Turntrail renews an idle login only while no Codex client is running.';
+    'on this machine or any other holding the same login. Turntrail renews an idle login only when no running Codex client may hold it.';
   return '<div class="login" title="' + esc(title) + '">' + esc(parts.join(' · ')) + '</div>';
 }
 function level(row) {
@@ -991,7 +1026,38 @@ function renderResetCredits(row) {
   '</div>';
 }
 
+// The chevron that folds a card to one line or opens it again.
+function foldButton(row) {
+  const action = row.collapsed ? 'Expand' : 'Collapse';
+  return '<button class="fold" data-fold="' + esc(row.id) + '" aria-expanded="' + !row.collapsed +
+    '" title="' + action + '" aria-label="' + action + ' ' + esc(row.label) + '"></button>';
+}
+
+// Folded, a card still answers "can I use this one?": what is left, or the
+// problem when there is one, which takes the plan's place so the name still
+// fits. Healthy and low speak through the percentage.
+function renderCollapsedRow(row) {
+  const state = level(row);
+  const id = esc(row.id);
+  const health = row.health || { label: 'Quota unknown', tone: 'neutral' };
+  const hasPct = row.signedIn && typeof row.remaining === 'number';
+  const quiet = hasPct && ['healthy', 'low-quota', 'limit-reached'].includes(health.id);
+  return '<li class="item collapsed' + (row.active ? ' active' : '') + '" data-account="' + id +
+    '" data-provider="' + esc(row.provider) + '" title="' + esc(row.label + ' · ' + maskEmail(row.email) + ' · ' + health.label) + '">' +
+    '<div class="head">' +
+      '<button class="drag-handle" draggable="true" data-drag="' + id + '" title="Reorder account" aria-label="Reorder ' + esc(row.label) + '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">&#8942;&#8942;</button>' +
+      '<span class="avatar" style="--tint:' + tint(row.id) + '">' + esc((row.label || '?').slice(0, 1).toUpperCase()) + '</span>' +
+      '<span class="ident"><span class="name"><b>' + esc(row.label) + '</b>' +
+        (quiet && row.plan ? '<span class="plan">' + esc(row.plan) + '</span>' : '') + '</span></span>' +
+      (quiet ? '' : '<span class="health ' + esc(health.tone) + '">' + esc(health.label) + '</span>') +
+      (hasPct ? '<span class="pct ' + (state === 'ok' ? '' : state) + '">' + pct(row.remaining) + '</span>' : '') +
+      foldButton(row) +
+    '</div>' +
+  '</li>';
+}
+
 function renderRow(row) {
+  if (row.collapsed) return renderCollapsedRow(row);
   const state = level(row);
   const width = barWidth(row.remaining);
   const id = esc(row.id);
@@ -1074,6 +1140,7 @@ function renderRow(row) {
         ? '<button class="card-refresh" data-act="refresh" data-id="' + id + '" data-provider="' + provider +
             '" title="Refresh this account’s usage" aria-label="Refresh this account’s usage">↻</button>'
         : '') +
+      foldButton(row) +
     '</div>' +
     meters +
     additionalLimits +
@@ -1246,12 +1313,24 @@ function render(model) {
   const root = document.getElementById('root');
   if (!model || !model.sections || draggingAccount) return;
   const focusedGrip = document.activeElement?.dataset?.drag;
+  const focusedFold = document.activeElement?.dataset?.fold;
   root.innerHTML = '<div class="agents">' +
     model.sections.map(renderSection).join('') +
     renderHandoff(model.handoff) +
     renderMaintenance(model.maintenance) +
     '</div>';
   if (focusedGrip) document.querySelector('[data-drag="' + CSS.escape(focusedGrip) + '"]')?.focus();
+  if (focusedFold) document.querySelector('[data-fold="' + CSS.escape(focusedFold) + '"]')?.focus();
+}
+
+// Fold or open one card. Drawn at once, then remembered by the extension.
+function setCollapsed(id, collapsed) {
+  const row = lastModel?.sections.flatMap((section) => section.rows).find((item) => item.id === id);
+  if (!row) return;
+  row.collapsed = collapsed;
+  render(lastModel);
+  vscode.setState({ ...(vscode.getState() || {}), model: lastModel });
+  vscode.postMessage({ type: 'collapse', id, collapsed });
 }
 
 let draggingAccount;
@@ -1378,6 +1457,15 @@ document.addEventListener('keydown', (event) => {
 });
 
 document.addEventListener('click', (event) => {
+  const fold = event.target.closest('[data-fold]');
+  if (fold) { setCollapsed(fold.dataset.fold, fold.getAttribute('aria-expanded') === 'true'); return; }
+  // A folded card has nothing else to press, so anywhere but its grip opens it.
+  const folded = event.target.closest('.item.collapsed');
+  if (folded) {
+    if (!event.target.closest('[data-drag]')) setCollapsed(folded.dataset.account, false);
+    return;
+  }
+
   const rename = event.target.closest('[data-rename]');
   if (rename) { editing(rename.dataset.rename, true); return; }
   const save = event.target.closest('[data-save]');

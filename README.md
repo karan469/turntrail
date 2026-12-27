@@ -310,6 +310,10 @@ accounts or windows: those allowances are not interchangeable.
 Drag a card by its grip to reorder accounts within a provider. The order is saved on this machine
 and shared across workspaces. With the grip focused, Alt+Up/Down moves the card using the keyboard.
 
+Press a card's arrow to fold it to one line, which still shows the plan and what is left, or the
+problem if the account needs attention. Click a folded card to open it. Turntrail remembers which
+cards are folded across restarts and workspaces, separately in each editor.
+
 Each limit window gets **its own labelled bar** — a Claude account shows one for the five-hour
 window and one for the weekly, a Codex subscription shows whichever its API reports. Each bar is
 coloured by its own state and carries its own reset, so a healthy weekly allowance is not painted
@@ -414,7 +418,7 @@ renewals made by Codex itself or on another machine.
 
 Each Codex card shows one quiet line: when the login was last renewed, when its access token
 expires, and whether Codex renews it (the account Codex is using) or from when Turntrail will
-(any other account, while no Codex client is running). OpenAI publishes no lifetime for the refresh
+(any other account, when no running Codex client may hold its login). OpenAI publishes no lifetime for the refresh
 token, so none is shown.
 
 ### Quota
@@ -532,12 +536,14 @@ Before installing a Codex OAuth account, Turntrail verifies the incoming login w
 a login can be revoked server-side while its access token still looks unexpired locally. While
 guarded Codex clients are running, a still-valid access token is checked against the usage endpoint
 without spending its refresh token. When no Codex client is running, Turntrail renews the incoming
-login instead. An expired or rejected access token can only be renewed with every client stopped,
-guarded ones included: their write-back guard does not serialize refresh requests with Turntrail.
+login instead. An expired or rejected access token can only be renewed when no running client may
+hold that login, guarded or not: their write-back guard does not serialize refresh requests with
+Turntrail. On Linux and Windows, clients started since the last switch away from that account do not
+count; on macOS every client must stop first.
 A rejected or unreachable verification leaves the current Codex login unchanged and does not report
 success. A passing access-token check does not guarantee that OpenAI will accept the next renewal.
 
-If a running client has no guard Turntrail can verify, or a renewal needs every client stopped,
+If a running client has no guard Turntrail can verify, or a renewal needs clients stopped,
 Turntrail lists the blockers and offers two choices. **Stop Codex & ChatGPT and switch** ends every
 detected Codex CLI and IDE service and the Codex desktop app, including its `ChatGPT.exe` host so it
 cannot respawn them, then switches; active tasks in them are interrupted. Editors and unrelated
@@ -618,7 +624,8 @@ The export’s ledger header lists how many turns were collapsed or truncated, s
 
 Claude accounts in the CLI · native Codex OAuth without a CLI dependency · optional worktrees per session · agent status hooks and notifications ·
 more native adapters · MCP server exposing the ledger · encrypted
-team synchronization · cross-session conflict detection.
+team synchronization · cross-session conflict detection · renewing idle accounts beside running
+clients on macOS, as on Linux and Windows.
 
 ## Contributing
 

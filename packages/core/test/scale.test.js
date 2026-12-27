@@ -141,8 +141,10 @@ test('a ledger past the window keeps the newest imports whole, clips the next, a
   const exported = await exportHandoff(root, { target: 'claude', maxLedgerChars: 12 });
   const content = await fs.readFile(exported.path, 'utf8');
   assert.match(content, /- Oldest ledger turns left unread to fit the ledger window of 50000 turns \/ 12 chars: 6 turns across 2 sessions; the newest imports were kept whole/);
-  assert.doesNotMatch(content, /a3/);
-  assert.match(content, /c3/);
+  // Whole lines only: the handoff also carries random temp paths and hashes,
+  // which contain short strings like "a3" often enough to fail a bare match.
+  assert.doesNotMatch(content, /^a3$/m);
+  assert.match(content, /^c3$/m);
 
   // Within the window nothing is reported.
   const whole = await readLedgerTurns(root);
