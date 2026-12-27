@@ -8,7 +8,7 @@ import { fetchClaudeProfile, refreshClaudeToken } from './claude-oauth.js';
 import { isProviderContractError, validateClaudeCredentialPayload } from './provider-contracts.js';
 import { assertAgentStopped } from './processes.js';
 import { carryClaudeRetention } from './claude-settings.js';
-import { assertRefreshTokenUnspent, renewLogin } from './renewals.js';
+import { assertRefreshTokenUnspent, isRefreshTokenSpent, renewLogin } from './renewals.js';
 import { withUniqueAccountIdentity } from './identity.js';
 import { claudeKeychainItem, isKeychainItem } from './claude-keychain.js';
 import {
@@ -278,6 +278,7 @@ async function importClaudeAuthUnlocked(accountId, sourceHome, options) {
 
   return withUniqueAccountIdentity(accountId, CLAUDE_PROVIDER, sourceAuth, async () => {
     await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, sourceAuth, options);
+    await assertRefreshTokenUnspent(accountId, sourceAuth.refreshToken, options);
     const target = await ensureClaudeHome(accountId, options);
     await replaceClaudeLogin(await claudeSnapshot(target, options), snapshot.bytes, sourceAuth.profile, options);
     const imported = await recordClaudeAccountIdentity(accountId, options);
@@ -339,7 +340,9 @@ async function activateClaudeAccountUnlocked(accountId, options) {
     await assertManagedCredentialIdentity(outgoing, CLAUDE_PROVIDER, saved.auth, options);
     await assertManagedCredentialIdentity(outgoing, CLAUDE_PROVIDER, liveSnapshot.auth, options);
     assertSameCredentialIdentity(CLAUDE_PROVIDER, saved.auth, liveSnapshot.auth);
-    await replaceCredential(saved.file, liveSnapshot.bytes, options, saved.bytes);
+    if (!(await liveLoginSpent(outgoing, liveSnapshot.auth, options))) {
+      await replaceCredential(saved.file, liveSnapshot.bytes, options, saved.bytes);
+    }
     if (liveSnapshot.auth?.profile) await writeClaudeProfile(saved.configFile, liveSnapshot.auth.profile, options);
     await updateAccount(outgoing, { lastSeenActiveAt: new Date().toISOString() }, options);
   }
@@ -565,11 +568,12 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
   let credential = sourceState.raw;
   let refreshed = false;
   let liveWriteError;
+  let managedWriteError;
 
   // Renewing spends the refresh token Claude Code holds, so first make sure the
   // renewed login can be written back to it. One that cannot is left for Claude
   // Code to renew itself, which it does whenever it runs.
-  const renewalBlocked = due && !renewedLoginFits(liveState.file, credential) ? CLAUDE_KEYCHAIN_TOO_LARGE : undefined;
+  const renewalBlocked = due && !loginFits(liveState.file, credential, RENEWAL_GROWTH_BYTES) ? CLAUDE_KEYCHAIN_TOO_LARGE : undefined;
 
   if (due && !renewalBlocked) {
     // Re-check immediately before consuming a single-use refresh token. This
@@ -596,9 +600,19 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
         } catch (error) {
           // The old refresh token is spent now, so the new login must not be
           // left only in a backup. Turntrail's copy keeps it, and the next
-          // pass, finding that copy newer, writes it back to Claude Code.
-          await writeClaudeCredentialFile(managedState.file, credential, options, managedState.bytes);
+          // pass, finding that copy newer, writes it back to Claude Code. A
+          // half-written item would stop that pass, so it is put back first.
           liveWriteError = error;
+          if (error?.code === 'CREDENTIAL_READBACK_MISMATCH') {
+            await rollBackClaudeLogin(liveState, storedCredentialBytes(liveState.file, credential), error, options);
+          }
+          // Failing here as well must not record the renewal as failed: the
+          // old token is spent whether or not the new one could be saved.
+          try {
+            await writeClaudeCredentialFile(managedState.file, credential, options, managedState.bytes);
+          } catch (copyError) {
+            managedWriteError = copyError;
+          }
         }
         refreshed = true;
         return tokens;
@@ -607,12 +621,28 @@ async function maintainIdleClaudeLoginUnlocked(accountId, options) {
   }
 
   if (liveWriteError) {
+    let kept = 'The renewed login is kept in Turntrail\'s copy of the account, and the next maintenance pass writes it back.';
+    if (liveWriteError.code === 'CLAUDE_KEYCHAIN_TOO_LARGE') {
+      kept = 'The renewed login is kept in Turntrail\'s copy of the account. Claude Code may ask you to sign in again.';
+    }
+    if (managedWriteError) {
+      kept = `Turntrail's own copy could not be written either (${managedWriteError.message}). The renewed login is ` +
+        `saved under ${credentialBackupsRoot(options)}; recover it from there, or sign in again.`;
+    }
     const error = new Error(
-      `Turntrail renewed this Claude login but could not write it to ${liveState.file}: ${liveWriteError.message} ` +
-        'The renewed login is kept in Turntrail\'s copy of the account, and the next maintenance pass writes it back.'
+      `Turntrail renewed this Claude login but could not write it to ${liveState.file}: ${liveWriteError.message} ${kept}`
     );
     error.code = liveWriteError.code;
     throw error;
+  }
+
+  // Turntrail's copy is the newer one, or the only one, and the Keychain cannot
+  // take it. Trying on every pass would only fail every time.
+  if (!refreshed && sourceState !== liveState && !loginFits(liveState.file, credential)) {
+    return {
+      active: Boolean(live), refreshed: false, repaired: false, synchronized: false,
+      renewalBlocked: CLAUDE_KEYCHAIN_TOO_LARGE
+    };
   }
 
   const repaired = !live;
@@ -648,9 +678,9 @@ export const CLAUDE_KEYCHAIN_TOO_LARGE = 'claude-keychain-too-large';
 // different tokens, an added scope. Hundreds of bytes past anything observed.
 const RENEWAL_GROWTH_BYTES = 256;
 
-function renewedLoginFits(location, credential) {
+function loginFits(location, credential, margin = 0) {
   if (!isKeychainItem(location)) return true;
-  return location.fits(storedCredentialBytes(location, credential).length + RENEWAL_GROWTH_BYTES);
+  return location.fits(storedCredentialBytes(location, credential).length + margin);
 }
 
 function sameClaudeProfile(left, right) {
@@ -925,11 +955,22 @@ export async function syncActiveClaudeAccount(accountId, options = {}) {
     if (live.kind !== 'usable' || !sameClaudeIdentity(live.auth, managed.auth)) return false;
     await assertManagedCredentialIdentity(accountId, CLAUDE_PROVIDER, live.auth, options);
     await assertClaudeSnapshot(managed);
-    await replaceCredential(managed.file, live.bytes, options, managed.bytes);
-    await bindCredentialIdentity(accountId, CLAUDE_PROVIDER, live.auth, options);
+    const spent = await liveLoginSpent(accountId, live.auth, options);
+    if (!spent) {
+      await replaceCredential(managed.file, live.bytes, options, managed.bytes);
+      await bindCredentialIdentity(accountId, CLAUDE_PROVIDER, live.auth, options);
+    }
     await updateAccount(accountId, { lastSeenActiveAt: new Date().toISOString() }, options);
-    return true;
+    return !spent;
   }, options);
+}
+
+// Claude Code's copy is normally the newest, because it renews in place. Not
+// after a renewal by Turntrail that could not be written back to it: then its
+// refresh token is spent, only Turntrail's copy holds the new one, and copying
+// the live login over that would lose the account.
+async function liveLoginSpent(accountId, live, options) {
+  return isRefreshTokenSpent(accountId, live?.refreshToken, options);
 }
 
 function sameClaudeIdentity(left, right) {

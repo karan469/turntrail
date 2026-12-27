@@ -82,6 +82,15 @@ export async function assertRefreshTokenUnspent(accountId, refreshToken, options
   throw error;
 }
 
+// Whether Turntrail itself already exchanged this refresh token for a new one.
+export async function isRefreshTokenSpent(accountId, refreshToken, options = {}) {
+  const fingerprint = tokenFingerprint(refreshToken);
+  if (!fingerprint) return false;
+  const renewals = await readRenewals(accountId, options);
+  return renewals.some((item) =>
+    item.from === fingerprint && item.outcome === 'renewed' && item.to && item.to !== fingerprint);
+}
+
 export function deadLoginError(dead) {
   const error = new Error(dead.message || 'This login can no longer be renewed. Sign in again.');
   error.code = 'AUTH_EXPIRED';

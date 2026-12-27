@@ -19,6 +19,7 @@ import {
   purgeActiveClaudeAccount,
   readClaudeAuth,
   readRenewals,
+  syncActiveClaudeAccount,
   tokenFingerprint
 } from '../src/index.js';
 import { claudeKeychainItem, decodePassword, SECURITY_STDIN_LINE_LIMIT } from '../src/accounts/claude-keychain.js';
@@ -40,9 +41,9 @@ function fakeSecurity({ failReads, failWrites = 0, garbleWrites = 0 } = {}) {
   async function runSecurity(args, input) {
     calls.push({ args: [...args], input });
     if (args[0] === 'find-generic-password') {
+      const value = items.get(key(flag(args, '-s'), flag(args, '-a')));
       if (failures.latencyMs) await new Promise((resolve) => setTimeout(resolve, failures.latencyMs));
       if (failReads) return { code: failReads, stdout: Buffer.alloc(0) };
-      const value = items.get(key(flag(args, '-s'), flag(args, '-a')));
       if (!value) return { code: 44, stdout: Buffer.alloc(0) };
       const printable = [...value].every((byte) => byte >= 0x20 && byte <= 0x7e);
       return { code: 0, stdout: Buffer.from(`${printable ? value.toString('latin1') : value.toString('hex')}\n`, 'latin1') };
@@ -409,7 +410,7 @@ test('a rollback that cannot be written keeps the original error and says where 
     !/refresh\.personal|access\.personal/.test(error.message));
 });
 
-test('a quota read of the active macOS login starts one `security` process, and overlapping reads share it', async () => {
+test('a quota read of the active macOS login starts one `security` process', async () => {
   const security = fakeSecurity();
   const { options, account } = await adopted(security, credential('access.mac', 'refresh.mac'));
 
@@ -420,10 +421,116 @@ test('a quota read of the active macOS login starts one `security` process, and 
   const auth = await ensureClaudeAccessToken(account.id, options);
   assert.equal(auth.accessToken, 'access.mac');
   assert.equal(security.reads(), 1);
+});
 
-  // The real `security` takes tens of milliseconds to answer.
+test('a read after a write never gets the answer of a read that began before it', async () => {
+  const security = fakeSecurity();
+  security.set('{"before":true}');
+  const item = claudeKeychainItem(security.keychain);
+  // Another caller, such as the panel, is still waiting for its answer.
   security.failures.latencyMs = 30;
-  security.calls.length = 0;
-  await Promise.all([1, 2, 3].map(() => readClaudeAuth(defaultClaudeHome(options), options)));
-  assert.equal(security.reads(), 1);
+  const earlier = item.read();
+
+  await item.write(Buffer.from('{"after":true}'));
+
+  assert.equal((await item.read()).toString(), '{"after":true}');
+  assert.equal((await earlier).toString(), '{"before":true}');
+});
+
+// Leaves the renewed login only in Turntrail's copy, as a Keychain write that
+// fails right after a renewal does.
+async function renewedButNotWrittenBack(security) {
+  const { options, account } = await adopted(security, credential('access.old', 'refresh.old', Date.now() + 2 * 3600 * 1000));
+  security.failures.writes = 1;
+  const fetch = usageFetch(() =>
+    response({ access_token: 'access.new', refresh_token: 'refresh.new', expires_in: 28_800, scope: 'user:inference' }));
+  assert.equal((await maintainAccounts({ ...options, fetch })).results[0].status, 'failed');
+  const managedToken = async () => (await readClaudeAuth(claudeHome(account.id, options), options)).refreshToken;
+  assert.equal(await managedToken(), 'refresh.new');
+  return { options, account, managedToken };
+}
+
+test('a renewed login kept only in Turntrail\'s copy survives a sync, a switch away and a second adoption', async () => {
+  const security = fakeSecurity();
+  const { options, account, managedToken } = await renewedButNotWrittenBack(security);
+
+  assert.equal(await syncActiveClaudeAccount(account.id, options), false);
+  assert.equal(await managedToken(), 'refresh.new', 'sync keeps the newer copy');
+
+  await assert.rejects(importClaudeAuth(account.id, defaultClaudeHome(options), options),
+    (error) => error.code === 'LOGIN_ALREADY_RENEWED');
+  assert.equal(await managedToken(), 'refresh.new', 'adopting again keeps the newer copy');
+
+  const work = await createAccount({ label: 'Work', provider: 'claude' }, options);
+  await writeJson(claudeCredentialsPath(claudeHome(work.id, options)), credential('access.work', 'refresh.work'));
+  await writeJson(claudeConfigPath(claudeHome(work.id, options), options),
+    { oauthAccount: { emailAddress: 'work@example.com', organizationUuid: 'org_work' } });
+  await activateClaudeAccount(work.id, options);
+  assert.equal(JSON.parse(security.get()).claudeAiOauth.accessToken, 'access.work');
+  assert.equal(await managedToken(), 'refresh.new', 'switching away keeps the newer copy');
+
+  await activateClaudeAccount(account.id, options);
+  assert.equal(JSON.parse(security.get()).claudeAiOauth.refreshToken, 'refresh.new', 'and switching back applies it');
+});
+
+test('once Claude Code renews the login itself, a sync copies it again', async () => {
+  const security = fakeSecurity();
+  const { options, account, managedToken } = await renewedButNotWrittenBack(security);
+  security.set(credential('access.claude', 'refresh.claude'));
+
+  assert.equal(await syncActiveClaudeAccount(account.id, options), true);
+  assert.equal(await managedToken(), 'refresh.claude');
+});
+
+test('a renewed login the Keychain garbles leaves an item the next pass can repair', async () => {
+  const security = fakeSecurity();
+  const { options, account } = await adopted(security, credential('access.old', 'refresh.old', Date.now() + 2 * 3600 * 1000));
+  security.failures.garbles = 1;
+  let tokenRequests = 0;
+  const fetch = usageFetch(() => {
+    tokenRequests += 1;
+    return response({ access_token: 'access.new', refresh_token: 'refresh.new', expires_in: 28_800, scope: 'user:inference' });
+  });
+
+  assert.equal((await maintainAccounts({ ...options, fetch })).results[0].status, 'failed');
+  assert.equal(JSON.parse(security.get()).claudeAiOauth.refreshToken, 'refresh.old');
+  assert.equal((await maintainAccounts({ ...options, fetch })).results[0].status, 'checked');
+
+  assert.equal(tokenRequests, 1);
+  assert.equal(JSON.parse(security.get()).claudeAiOauth.refreshToken, 'refresh.new');
+  assert.equal((await readClaudeAuth(claudeHome(account.id, options), options)).refreshToken, 'refresh.new');
+});
+
+test('a newer copy the Keychain cannot take is reported, not attempted on every pass', async () => {
+  const security = fakeSecurity();
+  const { options, account } = await adopted(security, credential('access.old', 'refresh.old', Date.now() + 5 * 3600 * 1000));
+  await writeJson(claudeCredentialsPath(claudeHome(account.id, options)),
+    oversized('access.newer', 'refresh.newer', Date.now() + 8 * 3600 * 1000));
+  const before = security.get();
+
+  const maintenance = await maintainAccounts({ ...options, fetch: usageFetch(() => { throw new Error('not due'); }) });
+
+  assert.equal(maintenance.results[0].status, 'checked');
+  assert.equal(maintenance.results[0].renewalBlocked, 'claude-keychain-too-large');
+  assert.equal(security.writes(), 0);
+  assert.deepEqual(security.get(), before);
+  assert.equal((await readClaudeAuth(claudeHome(account.id, options), options)).refreshToken, 'refresh.newer');
+});
+
+test('a login that was not due but is refused is still reported as too large to renew', async () => {
+  const security = fakeSecurity();
+  const { options } = await adopted(security, oversized('access.big', 'refresh.big', Date.now() + 8 * 3600 * 1000));
+  let tokenRequests = 0;
+
+  const maintenance = await maintainAccounts({
+    ...options,
+    fetch: async (url) => {
+      if (url.includes('/oauth/token')) { tokenRequests += 1; return response({}); }
+      return { ok: false, status: 401, statusText: 'Unauthorized', text: async () => '', json: async () => ({}) };
+    }
+  });
+
+  assert.equal(tokenRequests, 0);
+  assert.equal(maintenance.results[0].status, 'stale');
+  assert.match(maintenance.results[0].error, /too large/);
 });

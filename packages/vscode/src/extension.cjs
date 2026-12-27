@@ -776,9 +776,8 @@ async function importAccount(item) {
     ? (await api.readClaudeAuth(source)) !== null
     : fs.existsSync(path.join(source, 'auth.json'));
   if (!found) {
-    throw new Error(
-      `No existing ${agentName(provider)} login found at ${source}. Sign in from the panel instead.`
-    );
+    const place = claude && process.platform === 'darwin' ? `in the macOS Keychain or at ${source}` : `at ${source}`;
+    throw new Error(`No existing ${agentName(provider)} login found ${place}. Sign in from the panel instead.`);
   }
 
   const label = await vscode.window.showInputBox({

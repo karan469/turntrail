@@ -26,12 +26,6 @@ export const SECURITY_STDIN_LINE_LIMIT = 4000;
 
 const RUN_TIMEOUT_MS = 30_000;
 
-// Reads of one item that overlap share one `security` process. A panel refresh
-// reads the live login once per Claude account, at the same moment; nothing
-// is kept once the read has finished, so no answer is ever older than the read
-// that asked for it.
-const readsInFlight = new WeakMap();
-
 export function claudeKeychainItem(options = {}) {
   const account = options.claudeKeychainAccount || os.userInfo().username;
   const service = options.claudeKeychainService || CLAUDE_KEYCHAIN_SERVICE;
@@ -40,13 +34,6 @@ export function claudeKeychainItem(options = {}) {
   const id = `macos-keychain:${service}:${account}`;
   const writeCommand = (hex) => `add-generic-password -U -a "${account}" -s "${service}" -X "${hex}"\n`;
   const fits = (byteLength) => Buffer.byteLength(writeCommand('')) + 2 * byteLength <= SECURITY_STDIN_LINE_LIMIT;
-
-  async function readOnce() {
-    const result = await run(['find-generic-password', '-a', account, '-s', service, '-w']);
-    if (result.code === ITEM_NOT_FOUND) return null;
-    if (result.code !== 0) throw keychainError('read', result.code);
-    return decodePassword(result.stdout);
-  }
 
   return {
     keychain: true,
@@ -63,16 +50,14 @@ export function claudeKeychainItem(options = {}) {
     // `security` reports is an error: a Keychain that is locked or refuses
     // access must never be mistaken for "not signed in", because Turntrail
     // would then renew its own copy of a login Claude Code is still using.
+    //
+    // Every call starts its own process. Sharing one between overlapping
+    // callers would hand a read-back after a write the value from before it.
     async read() {
-      let reads = readsInFlight.get(run);
-      if (!reads) readsInFlight.set(run, reads = new Map());
-      let pending = reads.get(id);
-      if (!pending) {
-        pending = readOnce().finally(() => reads.delete(id));
-        reads.set(id, pending);
-      }
-      const bytes = await pending;
-      return bytes === null ? null : Buffer.from(bytes);
+      const result = await run(['find-generic-password', '-a', account, '-s', service, '-w']);
+      if (result.code === ITEM_NOT_FOUND) return null;
+      if (result.code !== 0) throw keychainError('read', result.code);
+      return decodePassword(result.stdout);
     },
 
     // The password goes to `security -i` on stdin, hex-encoded so that no byte
